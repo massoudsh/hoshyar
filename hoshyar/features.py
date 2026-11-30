@@ -6,6 +6,7 @@ place that owns state and the API stays a thin translation layer.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 
@@ -341,3 +342,160 @@ def format_amount(value: int | float) -> str:
     else:
         text = f"{value:,}"
     return text.translate(PERSIAN_DIGITS)
+
+
+# --- Rival features, round 2 (Nov 2026) -------------------------------------------------------
+
+_BEDROOM_WORDS = {"بدون": 0, "یک": 1, "دو": 2, "سه": 3, "چهار": 4, "پنج": 5, "شش": 6}
+_BEDROOM = re.compile(r"(?P<count>\d|بدون|یک|دو|سه|چهار|پنج|شش)\s*(?:خواب|خوابه|اتاق)")
+_AREA = re.compile(r"(?P<number>\d+(?:\.\d+)?)\s*(?:متر|متری|مترمربع|متر مربع)")
+_MONEY = re.compile(r"(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>میلیارد|میلیون|هزار)")
+_MONEY_UNIT = {"میلیارد": 1_000_000_000, "میلیون": 1_000_000, "هزار": 1_000}
+
+
+def _amount_value(match: re.Match[str]) -> int | None:
+    return int(float(match.group("number")) * _MONEY_UNIT[match.group("unit")])
+
+
+def _latin(text: str) -> str:
+    return text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+
+
+def parse_listing_query(text: str) -> dict:
+    """One Persian sentence in, listing filters out — the search box Zillow's AI mode normalised.
+
+    "دوخوابه تا ۹ میلیارد در ونک" becomes deal_type=sale, max_price=9e9, bedrooms=2,
+    neighborhood=ونک. Only what the sentence says is filled; everything else stays open.
+    """
+    from .intent import extract_intent
+
+    cleaned = _latin(text)
+    intent = extract_intent(text)
+    deal_type = None
+    if intent.purpose == "rent":
+        deal_type = "rent"
+    elif intent.purpose in {"buy", "sell"}:
+        deal_type = "sale"
+    elif intent.price:
+        # A bare price ceiling is a purchase search; rentals are queried with rent or deposit words.
+        deal_type = "sale"
+
+    filters: dict = {"deal_type": deal_type}
+    if deal_type == "rent":
+        deposit, rent_limit = intent.deposit, intent.rent
+        if deposit is None and rent_limit is None:
+            # "اجاره تا ۲۵ میلیون" puts a qualifier between the word and the amount; a single
+            # unlabelled amount in a rental query is the monthly ceiling.
+            amounts = [_amount_value(match) for match in _MONEY.finditer(cleaned)]
+            amounts = [value for value in amounts if value]
+            rent_limit = amounts[0] if len(amounts) == 1 else None
+        filters["max_deposit"] = deposit
+        filters["max_rent"] = rent_limit
+        filters["max_price"] = None
+    else:
+        filters["max_price"] = intent.price
+        filters["max_deposit"] = None
+        filters["max_rent"] = None
+    filters["neighborhood"] = intent.neighborhood
+
+    bedrooms = None
+    match = _BEDROOM.search(cleaned)
+    if match:
+        raw = match.group("count")
+        bedrooms = int(raw) if raw.isdigit() else _BEDROOM_WORDS[raw]
+    filters["bedrooms"] = bedrooms
+
+    area = None
+    area_match = _AREA.search(cleaned)
+    if area_match:
+        area = float(area_match.group("number"))
+    # "۱۰۰ متر" is a target, not an exact size; a fifth either side keeps the result useful.
+    filters["min_area"] = round(area * 0.8, 1) if area else None
+    filters["max_area"] = round(area * 1.2, 1) if area else None
+    filters["query"] = text
+    return filters
+
+
+def search_listings(listings, tenant_id: str, query: str, include_pre_market: bool = False) -> list[dict]:
+    """Apply parse_listing_query to the office's files and explain every hit."""
+    filters = parse_listing_query(query)
+    results = []
+    for listing in listings:
+        if listing.tenant_id != tenant_id:
+            continue
+        if not include_pre_market and getattr(listing, "market_status", "active") == "pre_market":
+            continue
+        reasons = []
+        if filters["deal_type"] and listing.deal_type != filters["deal_type"]:
+            continue
+        if filters["neighborhood"] and listing.neighborhood != filters["neighborhood"]:
+            continue
+        if filters["bedrooms"] is not None and listing.bedrooms != filters["bedrooms"]:
+            continue
+        if filters["max_price"] is not None and (not listing.price or listing.price > filters["max_price"]):
+            continue
+        if filters["max_deposit"] is not None and (not listing.deposit or listing.deposit > filters["max_deposit"]):
+            continue
+        if filters["max_rent"] is not None and (not listing.rent or listing.rent > filters["max_rent"]):
+            continue
+        if filters["min_area"] is not None and (not listing.area or not filters["min_area"] <= listing.area <= filters["max_area"]):
+            continue
+        if filters["neighborhood"]:
+            reasons.append("same neighborhood as the request")
+        if filters["max_price"] is not None:
+            reasons.append("within the stated budget")
+        if filters["max_deposit"] is not None or filters["max_rent"] is not None:
+            reasons.append("within the stated rental budget")
+        if filters["bedrooms"] is not None:
+            reasons.append(f"{filters['bedrooms']} bedrooms")
+        if filters["min_area"] is not None:
+            reasons.append("area close to the request")
+        results.append({"listing": listing, "reasons": reasons, "filters": filters})
+    return results
+
+
+def neighborhood_insights(listings, tenant_id: str, now: datetime | None = None) -> list[dict]:
+    """Side-by-side neighbourhood rows, the answer to Zillow's 'where should I live?' tool.
+
+    Only the office's own files feed it; a neighbourhood with one file is shown as such
+    rather than being smoothed into a market average it does not have.
+    """
+    now = now or datetime.now(timezone.utc)
+    scoped = [listing for listing in listings if listing.tenant_id == tenant_id]
+    grouped: dict[str, list] = {}
+    for listing in scoped:
+        grouped.setdefault(listing.neighborhood, []).append(listing)
+    rows = []
+    for neighborhood, files in grouped.items():
+        sale = [file for file in files if file.deal_type == "sale" and file.price]
+        rent = [file for file in files if file.deal_type == "rent"]
+        per_meter = [file.price / file.area for file in sale if file.area]
+        days = [
+            (now - (file.created_at or now)).days for file in files
+            if getattr(file, "market_status", "active") == "active" and file.created_at
+        ]
+        rows.append({
+            "neighborhood": neighborhood,
+            "listing_count": len(files),
+            "sale_count": len(sale),
+            "rent_count": len(rent),
+            "average_price": int(mean(file.price for file in sale)) if sale else None,
+            "average_price_per_meter": int(mean(per_meter)) if per_meter else None,
+            "average_rent": int(mean(file.rent for file in rent if file.rent)) if any(file.rent for file in rent) else None,
+            "average_deposit": int(mean(file.deposit for file in rent if file.deposit)) if any(file.deposit for file in rent) else None,
+            "average_days_on_market": round(mean(days), 1) if days else None,
+            "verified_share": round(sum(1 for file in files if file.verified_at) / len(files), 2),
+        })
+    return sorted(rows, key=lambda row: (-row["listing_count"], row["neighborhood"]))
+
+
+def offer_gap(offer, listing) -> dict:
+    """How far an offer sits from the asking amount, in تومان and in percent."""
+    if listing.deal_type == "sale":
+        asking, offered = listing.price, offer.price
+    else:
+        asking, offered = listing.rent, offer.rent
+    if not asking or not offered:
+        return {"asking": asking, "offered": offered, "gap": None, "gap_percent": None}
+    gap = offered - asking
+    return {"asking": asking, "offered": offered, "gap": gap, "gap_percent": round(gap / asking * 100, 1)}

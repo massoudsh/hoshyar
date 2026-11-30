@@ -64,6 +64,9 @@ class Lead:
     messages: list[Message] = field(default_factory=list)
 
 
+MarketStatus = Literal["pre_market", "active"]
+
+
 @dataclass
 class Listing:
     id: str
@@ -82,6 +85,40 @@ class Listing:
     verified_by: str | None = None
     # Every amount change, oldest first; "at" plus whichever of price/deposit/rent was in force.
     price_history: list[dict] = field(default_factory=list)
+    # A pre-market file is shown only to the leads it was deliberately shared with.
+    market_status: MarketStatus = "active"
+    released_at: datetime | None = None
+
+
+@dataclass
+class PreMarketShare:
+    id: str
+    tenant_id: str
+    listing_id: str
+    lead_id: str
+    shared_at: datetime
+    agent_id: str | None = None
+
+
+OfferStatus = Literal["open", "countered", "accepted", "rejected", "withdrawn"]
+
+
+@dataclass
+class Offer:
+    """A buyer's or renter's bid on one file, with the negotiation state an advisor tracks."""
+
+    id: str
+    tenant_id: str
+    listing_id: str
+    lead_id: str
+    price: int | None = None
+    deposit: int | None = None
+    rent: int | None = None
+    status: OfferStatus = "open"
+    note: str | None = None
+    agent_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 @dataclass

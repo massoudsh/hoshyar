@@ -72,6 +72,8 @@ class HoshyarApi:
                     raise PermissionError("manager role required")
                 if len(parts) == 6 and parts[3] == "leads" and parts[5] == "assignment":
                     raise PermissionError("manager role required")
+                if len(parts) == 6 and parts[3] == "listings" and parts[5] in {"market-status", "pre-market-share"}:
+                    raise PermissionError("manager role required")
 
             if method == "GET" and parts[3:] == ["workspace"]:
                 leads = service._tenant_leads(tenant_id)
@@ -88,6 +90,10 @@ class HoshyarApi:
                     "listings": [listing for listing in service.listings.values() if listing.tenant_id == tenant_id],
                     "saved_searches": [search for search in service.saved_searches.values() if search.tenant_id == tenant_id],
                     "viewings": [viewing for viewing in service.viewings.values() if viewing.tenant_id == tenant_id],
+                    "pre_market_shares": [
+                        share for share in service.pre_market_shares.values() if share.tenant_id == tenant_id
+                    ],
+                    "offers": [offer for offer in service.offers.values() if offer.tenant_id == tenant_id],
                     "reminders": service.reminders(tenant_id),
                     "dashboard": service.dashboard(tenant_id),
                     "performance": service.agent_performance(tenant_id),
@@ -159,6 +165,7 @@ class HoshyarApi:
                     deposit=self._optional_integer(payload, "deposit"),
                     rent=self._optional_integer(payload, "rent"),
                     area=self._optional_number(payload, "area"),
+                    market_status=payload.get("market_status", "active"),
                 )
                 alerts = service.new_listing_alerts(listing.id)
                 self.store.save(service)
@@ -244,6 +251,52 @@ class HoshyarApi:
                 return 200, {"viewing": self._json(viewing)}
             if method == "GET" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "draft":
                 return 200, self._json(service.followup_draft(tenant_id, parts[4]))
+            if method == "GET" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "suggested-assignee":
+                return 200, {"suggestions": self._json(service.suggest_assignee(tenant_id, parts[4]))}
+            if method == "GET" and parts[3:] == ["listings", "search"]:
+                query = self._query(path)
+                if not query.get("q"):
+                    raise ValueError("q is required")
+                include_pre_market = query.get("include_pre_market", "").lower() in {"1", "true", "yes"}
+                return 200, self._json(service.search_listings(
+                    tenant_id, query["q"], include_pre_market=include_pre_market,
+                ))
+            if method == "POST" and len(parts) == 6 and parts[3] == "listings" and parts[5] == "market-status":
+                listing = service.set_market_status(tenant_id, parts[4], self._required(payload, "status"))
+                self.store.save(service)
+                return 200, {"listing": self._json(listing)}
+            if method == "GET" and len(parts) == 6 and parts[3] == "listings" and parts[5] == "pre-market-candidates":
+                return 200, {"candidates": self._json(service.pre_market_candidates(tenant_id, parts[4]))}
+            if method == "POST" and len(parts) == 6 and parts[3] == "listings" and parts[5] == "pre-market-share":
+                lead_ids = payload.get("lead_ids")
+                if not isinstance(lead_ids, list):
+                    raise ValueError("lead_ids must be a list")
+                shares = service.share_pre_market(tenant_id, parts[4], lead_ids, agent_id=member_id)
+                self.store.save(service)
+                return 201, {"shares": self._json(shares)}
+            if method == "GET" and parts[3:] == ["neighborhood-insights"]:
+                return 200, {"neighborhoods": self._json(service.neighborhood_insights(tenant_id))}
+            if method == "POST" and parts[3:] == ["offers"]:
+                result = service.record_offer(
+                    tenant_id, self._required(payload, "listing_id"), self._required(payload, "lead_id"),
+                    price=self._optional_integer(payload, "price"),
+                    deposit=self._optional_integer(payload, "deposit"),
+                    rent=self._optional_integer(payload, "rent"),
+                    note=payload.get("note"), agent_id=payload.get("agent_id", member_id),
+                )
+                self.store.save(service)
+                return 201, self._json(result)
+            if method == "GET" and parts[3:] == ["offers"]:
+                listing_id = self._query(path).get("listing_id")
+                if listing_id:
+                    return 200, self._json(service.offers_for_listing(tenant_id, listing_id))
+                return 200, {"offers": self._json([
+                    offer for offer in service.offers.values() if offer.tenant_id == tenant_id
+                ])}
+            if method == "PATCH" and len(parts) == 5 and parts[3] == "offers":
+                offer = service.update_offer(tenant_id, parts[4], self._required(payload, "status"))
+                self.store.save(service)
+                return 200, {"offer": self._json(offer)}
             if len(parts) == 5 and parts[3] == "listings":
                 if method == "PATCH":
                     listing = service.update_listing(tenant_id, parts[4], **self._listing_changes(payload))

@@ -6,7 +6,7 @@ from statistics import mean
 
 from . import features
 from .intent import extract_intent, merge_intent
-from .models import Agent, Lead, Listing, Message, SavedSearch, Tenant, Viewing, new_id
+from .models import Agent, Lead, Listing, Message, Offer, PreMarketShare, SavedSearch, Tenant, Viewing, new_id
 
 
 PILOT_LIMIT = 5
@@ -22,6 +22,8 @@ class HoshyarService:
         self.listings: dict[str, Listing] = {}
         self.saved_searches: dict[str, SavedSearch] = {}
         self.viewings: dict[str, Viewing] = {}
+        self.pre_market_shares: dict[str, PreMarketShare] = {}
+        self.offers: dict[str, Offer] = {}
         self.baselines: dict[str, dict[str, float]] = {}
         self.referrals: dict[str, set[str]] = defaultdict(set)
         self.pilot_tenants: set[str] = set()
@@ -77,6 +79,9 @@ class HoshyarService:
             return []
         alerts = []
         for search in self.saved_searches.values():
+            # A standing request is public demand; a pre-market file is released to it only after the owner agrees.
+            if listing.market_status == "pre_market":
+                continue
             if search.tenant_id == listing.tenant_id and features.listing_matches(listing, {
                 "deal_type": search.deal_type, "neighborhood": search.neighborhood,
                 "bedrooms": search.bedrooms, "max_price": search.max_price,
@@ -177,6 +182,189 @@ class HoshyarService:
         self._tenant(tenant_id)
         return features.suspicious_prices(self.listings.values(), tenant_id)
 
+    def search_listings(self, tenant_id: str, query: str, include_pre_market: bool = False) -> dict:
+        """One Persian sentence in, matching files out — the advisor's search box."""
+        self._tenant(tenant_id)
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query is required")
+        results = features.search_listings(
+            self.listings.values(), tenant_id, query.strip(), include_pre_market=include_pre_market
+        )
+        return {"filters": features.parse_listing_query(query.strip()), "results": results}
+
+    def set_market_status(self, tenant_id: str, listing_id: str, status: str) -> Listing:
+        """A file starts as pre-market and is released to the office pool when the owner agrees."""
+        listing = self._listing(tenant_id, listing_id)
+        if status not in {"pre_market", "active"}:
+            raise ValueError("status must be pre_market or active")
+        if status == "pre_market" and listing.market_status == "active":
+            # Re-hiding a released file would erase the fact that buyers already saw it.
+            raise ValueError("a released file cannot go back to pre-market")
+        listing.market_status = status
+        if status == "active":
+            listing.released_at = datetime.now(timezone.utc)
+        return listing
+
+    def share_pre_market(self, tenant_id: str, listing_id: str, lead_ids: list[str],
+                         agent_id: str | None = None) -> list[PreMarketShare]:
+        """Offer a pre-market file to chosen buyers before it is published anywhere."""
+        listing = self._listing(tenant_id, listing_id)
+        if listing.market_status != "pre_market":
+            raise ValueError("only a pre-market file can be shared privately")
+        if agent_id is not None:
+            self._agent(tenant_id, agent_id)
+        if not isinstance(lead_ids, list) or not lead_ids:
+            raise ValueError("lead_ids must be a non-empty list")
+        shared: list[PreMarketShare] = []
+        for lead_id in dict.fromkeys(lead_ids):
+            self._lead(tenant_id, lead_id)
+            if self._shared_with(listing_id, lead_id):
+                continue
+            share = PreMarketShare(
+                id=new_id("share"), tenant_id=tenant_id, listing_id=listing_id, lead_id=lead_id,
+                shared_at=datetime.now(timezone.utc), agent_id=agent_id,
+            )
+            self.pre_market_shares[share.id] = share
+            shared.append(share)
+        return shared
+
+    def pre_market_candidates(self, tenant_id: str, listing_id: str) -> list[dict]:
+        """Which of the office's known buyers fit this file, and why — the private shortlist."""
+        listing = self._listing(tenant_id, listing_id)
+        candidates = []
+        for lead in self._tenant_leads(tenant_id):
+            if not self._lead_fits_listing(lead, listing) or self._shared_with(listing_id, lead.id):
+                continue
+            reasons = ["needs the same deal type"]
+            if lead.intent.neighborhood and lead.intent.neighborhood == listing.neighborhood:
+                reasons.append("same neighbourhood")
+            if lead.intent.price and listing.price:
+                reasons.append("price within budget")
+            candidates.append({"lead": lead, "reasons": reasons})
+        return sorted(candidates, key=lambda item: -len(item["reasons"]))
+
+    def suggest_assignee(self, tenant_id: str, lead_id: str) -> list[dict]:
+        """Who should take this lead, with the numbers behind the recommendation.
+
+        Load dominates: a good advisor with fifteen open leads is the wrong person today.
+        """
+        lead = self._lead(tenant_id, lead_id)
+        leads = self._tenant_leads(tenant_id)
+        reports = {row["agent"].id: row for row in self.agent_performance(tenant_id)}
+        suggestions = []
+        for agent in self.agents.values():
+            if agent.tenant_id != tenant_id:
+                continue
+            assigned = [
+                item for item in leads
+                if item.assigned_agent_id == agent.id and item.state not in {"cold", "converted"}
+            ]
+            report = reports.get(agent.id, {})
+            score = 0.0
+            reasons = []
+            score -= len(assigned) * 2
+            if not assigned:
+                reasons.append("no open leads right now")
+            conversion = report.get("conversion_rate") or 0.0
+            score += conversion * 10
+            if conversion >= 0.2:
+                reasons.append("strong conversion rate")
+            hours = report.get("response_hours")
+            if hours is not None:
+                score += max(0.0, 24 - hours) / 24 * 3
+                if hours <= 4:
+                    reasons.append("replies within hours")
+            same_area = sum(
+                1 for item in leads
+                if item.assigned_agent_id == agent.id and lead.intent.neighborhood
+                and item.intent.neighborhood == lead.intent.neighborhood
+            )
+            score += min(same_area, 3) * 1.5
+            if same_area:
+                reasons.append("has worked this neighbourhood")
+            suggestions.append({
+                "agent": agent, "score": round(score, 2), "open_leads": len(assigned),
+                "conversion_rate": conversion, "response_hours": hours, "reasons": reasons,
+            })
+        return sorted(suggestions, key=lambda item: (-item["score"], item["open_leads"], item["agent"].name))
+
+    def neighborhood_insights(self, tenant_id: str) -> list[dict]:
+        self._tenant(tenant_id)
+        return features.neighborhood_insights(self.listings.values(), tenant_id)
+
+    def record_offer(self, tenant_id: str, listing_id: str, lead_id: str, price: int | None = None,
+                     deposit: int | None = None, rent: int | None = None,
+                     note: str | None = None, agent_id: str | None = None) -> dict:
+        listing = self._listing(tenant_id, listing_id)
+        self._lead(tenant_id, lead_id)
+        if agent_id is not None:
+            self._agent(tenant_id, agent_id)
+        if listing.deal_type == "sale":
+            if price is None or isinstance(price, bool) or not isinstance(price, int) or price <= 0:
+                raise ValueError("a sale offer needs an offered price")
+            if deposit is not None or rent is not None:
+                raise ValueError("a sale offer cannot carry a deposit or rent")
+        else:
+            if rent is None or isinstance(rent, bool) or not isinstance(rent, int) or rent <= 0:
+                raise ValueError("a rental offer needs a monthly rent")
+            if price is not None:
+                raise ValueError("a rental offer cannot carry a sale price")
+            if deposit is not None and (isinstance(deposit, bool) or not isinstance(deposit, int) or deposit < 0):
+                raise ValueError("deposit must be a positive integer")
+        if listing.market_status == "pre_market" and not self._shared_with(listing_id, lead_id):
+            raise ValueError("this pre-market file was not shared with that lead")
+        now = datetime.now(timezone.utc)
+        offer = Offer(
+            id=new_id("offer"), tenant_id=tenant_id, listing_id=listing_id, lead_id=lead_id,
+            price=price, deposit=deposit, rent=rent, note=note, agent_id=agent_id,
+            created_at=now, updated_at=now,
+        )
+        self.offers[offer.id] = offer
+        return {"offer": offer, "gap": features.offer_gap(offer, listing)}
+
+    def update_offer(self, tenant_id: str, offer_id: str, status: str) -> Offer:
+        """Accepting an offer closes every other live bid on the same file."""
+        if status not in {"open", "countered", "accepted", "rejected", "withdrawn"}:
+            raise ValueError("status must be open, countered, accepted, rejected or withdrawn")
+        try:
+            offer = self.offers[offer_id]
+        except KeyError as error:
+            raise ValueError("unknown offer") from error
+        if offer.tenant_id != tenant_id:
+            raise ValueError("cross-tenant access denied")
+        now = datetime.now(timezone.utc)
+        offer.status = status
+        offer.updated_at = now
+        if status == "accepted":
+            for other in self.offers.values():
+                if (other.tenant_id == tenant_id and other.listing_id == offer.listing_id
+                        and other.id != offer.id and other.status in {"open", "countered"}):
+                    other.status = "rejected"
+                    other.updated_at = now
+        return offer
+
+    def offers_for_listing(self, tenant_id: str, listing_id: str) -> dict:
+        listing = self._listing(tenant_id, listing_id)
+        rows = []
+        for offer in self.offers.values():
+            if offer.tenant_id != tenant_id or offer.listing_id != listing_id:
+                continue
+            lead = self.leads.get(offer.lead_id)
+            rows.append({
+                "offer": offer,
+                "lead_name": (lead.name or lead.contact) if lead else None,
+                "gap": features.offer_gap(offer, listing),
+            })
+        live = [row for row in rows if row["offer"].status in {"open", "countered"}]
+        amount_key = "price" if listing.deal_type == "sale" else "rent"
+        best = max(live, key=lambda row: getattr(row["offer"], amount_key) or 0, default=None)
+        return {
+            "listing": listing,
+            "offers": sorted(rows, key=lambda row: -(getattr(row["offer"], amount_key) or 0)),
+            "open_count": len(live),
+            "best_offer": best,
+        }
+
     def source_health(self, tenant_id: str) -> dict:
         self._tenant(tenant_id)
         return features.source_health(self._tenant_leads(tenant_id))
@@ -267,12 +455,15 @@ class HoshyarService:
         deposit: int | None = None,
         rent: int | None = None,
         area: float | None = None,
+        market_status: str = "active",
     ) -> Listing:
         self._tenant(tenant_id)
         if bedrooms < 0:
             raise ValueError("bedrooms cannot be negative")
         if area is not None and area <= 0:
             raise ValueError("area must be positive")
+        if market_status not in {"pre_market", "active"}:
+            raise ValueError("market_status must be pre_market or active")
         if deal_type not in {"sale", "rent"}:
             raise ValueError("deal_type must be sale or rent")
         amounts = {"price": price, "deposit": deposit, "rent": rent}
@@ -292,6 +483,7 @@ class HoshyarService:
             deal_type=deal_type, bedrooms=bedrooms, price=price, deposit=deposit, rent=rent,
             area=area, created_at=now, updated_at=now,
             price_history=[self._moment_entry(now, price=price, deposit=deposit, rent=rent)],
+            market_status=market_status,
         )
         self.listings[listing.id] = listing
         return listing
@@ -405,6 +597,13 @@ class HoshyarService:
             "unverified_listing_count": sum(listing.verified_at is None for listing in listings),
             "upcoming_viewings": len(self.reminders(tenant_id, now=now)),
             "saved_search_count": sum(search.tenant_id == tenant_id for search in self.saved_searches.values()),
+            "pre_market_count": sum(
+                listing.market_status == "pre_market" for listing in listings
+            ),
+            "open_offer_count": sum(
+                offer.tenant_id == tenant_id and offer.status in {"open", "countered"}
+                for offer in self.offers.values()
+            ),
         }
 
     def mark_cold(self, tenant_id: str, lead_id: str) -> Lead:
@@ -466,6 +665,9 @@ class HoshyarService:
         for listing in self.listings.values():
             if listing.tenant_id != tenant_id or listing.deal_type != deal_type:
                 continue
+            # A pre-market file is invisible to a buyer until an advisor shares it with them.
+            if listing.market_status == "pre_market" and not self._shared_with(listing.id, lead.id):
+                continue
             # A known budget is a hard constraint: an unaffordable listing is not a match, however close it is.
             if deal_type == "sale":
                 budget, amount = lead.intent.price, listing.price
@@ -498,6 +700,24 @@ class HoshyarService:
         deposit_fits = not deposit or (listing.deposit is not None and listing.deposit <= deposit)
         rent_fits = not rent or (listing.rent is not None and listing.rent <= rent)
         return deposit_fits and rent_fits and bool(deposit or rent)
+
+    @staticmethod
+    def _lead_fits_listing(lead: Lead, listing: Listing) -> bool:
+        """The reverse of matching: does this buyer's stated need fit this file at all?"""
+        if lead.intent.purpose not in {"buy", "rent"}:
+            return False
+        deal_type = "rent" if lead.intent.purpose == "rent" else "sale"
+        if listing.deal_type != deal_type:
+            return False
+        if deal_type == "sale":
+            return not lead.intent.price or bool(listing.price and listing.price <= lead.intent.price)
+        return HoshyarService._rent_fits(lead.intent.deposit, lead.intent.rent, listing)
+
+    def _shared_with(self, listing_id: str, lead_id: str) -> bool:
+        return any(
+            share.listing_id == listing_id and share.lead_id == lead_id
+            for share in self.pre_market_shares.values()
+        )
 
     def pricing_alerts(self, tenant_id: str, under_market_ratio: float = 0.85) -> list[dict]:
         self._tenant(tenant_id)

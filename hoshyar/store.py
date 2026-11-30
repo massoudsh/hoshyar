@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .models import Agent, Intent, Lead, Listing, Message, SavedSearch, Tenant, Viewing
+from .models import Agent, Intent, Lead, Listing, Message, Offer, PreMarketShare, SavedSearch, Tenant, Viewing
 from .service import HoshyarService
 
 
@@ -46,6 +46,10 @@ class SqliteStore:
         service.listings = {item["id"]: self._listing(item) for item in data["listings"]}
         service.saved_searches = {item["id"]: self._saved_search(item) for item in data.get("saved_searches", [])}
         service.viewings = {item["id"]: self._viewing(item) for item in data.get("viewings", [])}
+        service.pre_market_shares = {
+            item["id"]: self._share(item) for item in data.get("pre_market_shares", [])
+        }
+        service.offers = {item["id"]: self._offer(item) for item in data.get("offers", [])}
         service.baselines = data["baselines"]
         service.referrals = defaultdict(set, {key: set(value) for key, value in data["referrals"].items()})
         service.pilot_tenants = set(data["pilot_tenants"])
@@ -79,6 +83,7 @@ class SqliteStore:
             created_at=moment("created_at"), updated_at=moment("updated_at"),
             verified_at=moment("verified_at"), verified_by=item.get("verified_by"),
             price_history=history,
+            market_status=item.get("market_status", "active"), released_at=moment("released_at"),
         )
 
     @staticmethod
@@ -92,6 +97,18 @@ class SqliteStore:
         item = {**item, "starts_at": datetime.fromisoformat(item["starts_at"])}
         return Viewing(**item)
 
+    @staticmethod
+    def _share(item: dict) -> PreMarketShare:
+        item = {**item, "shared_at": datetime.fromisoformat(item["shared_at"])}
+        return PreMarketShare(**item)
+
+    @staticmethod
+    def _offer(item: dict) -> Offer:
+        item = {**item}
+        for name in ("created_at", "updated_at"):
+            item[name] = datetime.fromisoformat(item[name]) if item.get(name) else None
+        return Offer(**item)
+
     def save(self, service: HoshyarService) -> None:
         payload = json.dumps({
             "tenants": [asdict(item) for item in service.tenants.values()],
@@ -100,6 +117,8 @@ class SqliteStore:
             "listings": [asdict(item) for item in service.listings.values()],
             "saved_searches": [asdict(item) for item in service.saved_searches.values()],
             "viewings": [asdict(item) for item in service.viewings.values()],
+            "pre_market_shares": [asdict(item) for item in service.pre_market_shares.values()],
+            "offers": [asdict(item) for item in service.offers.values()],
             "baselines": service.baselines,
             "referrals": {key: sorted(value) for key, value in service.referrals.items()},
             "pilot_tenants": sorted(service.pilot_tenants),
