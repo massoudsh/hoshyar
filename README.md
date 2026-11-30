@@ -97,6 +97,15 @@ The 2026 feature set adds ten tools benchmarked against Divar, Kilid, Zillow and
 9. **Freshness, in-person verification and a review queue** — "still available" refreshes the date; a verified stamp has an owner.
 10. **Listing comparison and channel health** — 2–4 files side by side with price per meter, plus unanswered and conversion rates per source channel.
 
+A second research pass ([`outputs/hoshyar-rivals-2026-round2.md`](outputs/hoshyar-rivals-2026-round2.md)) added five more:
+
+11. **Pre-market shortlists** — a file is shown only to chosen buyers until it is released; it stays out of matching, saved-search alerts and offers from anyone it was not shared with.
+12. **Persian natural-language file search** — "دوخوابه تا ۹ میلیارد در ونک" becomes filters, and the UI says what it understood.
+13. **Advisor routing suggestions** — who should take a lead, ranked by open load, conversion, reply speed and neighbourhood history.
+14. **Neighbourhood comparison** — inventory, price per meter, average rent, days on market and verification share side by side.
+15. **Offer tracker** — bids with their gap to the asking amount; accepting one closes the other live offers.
+
+
 
 ### Run locally
 
