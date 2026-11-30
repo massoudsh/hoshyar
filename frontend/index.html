@@ -106,9 +106,18 @@
               <label data-deal="rent" hidden>رهن (تومان)<input name="deposit" inputmode="numeric" dir="ltr"></label>
               <label data-deal="rent" hidden>اجاره ماهانه (تومان)<input name="rent" inputmode="numeric" dir="ltr"></label>
               <label>متراژ (متر مربع)<input name="area" inputmode="decimal" dir="ltr"></label>
+              <label class="check-label"><input type="checkbox" name="pre_market"> فایل زیرزمینی (پیش از انتشار، فقط به خریداران منتخب)</label>
               <button class="primary-button" type="submit">ثبت فایل</button>
             </form>
             <datalist id="neighborhoods"></datalist>
+          </section>
+          <section class="panel"><h2>جست‌وجوی فارسی فایل</h2><p>یک جمله بنویسید؛ همان چیزی که مشتری می‌گوید. «دوخوابه تا ۹ میلیارد در ونک» یا «اجاره تا ۲۵ میلیون در پونک».</p>
+            <form id="search-listings-form" class="workspace-form">
+              <label>جست‌وجو<input name="q" required maxlength="200" placeholder="مثلاً سه‌خوابه تا ۱۲ میلیارد در سعادت‌آباد"></label>
+              <label class="check-label"><input type="checkbox" name="include_pre_market"> فایل‌های زیرمینی هم بیایند</label>
+              <button class="primary-button" type="submit">جست‌وجو</button>
+            </form>
+            <div id="search-results"></div>
           </section>
           <section class="panel"><h2>فایل‌های ثبت‌شده</h2><p>تطبیق بر اساس نیاز ثبت‌شدهٔ مشتری انجام می‌شود؛ بودجهٔ مشخص فیلتر سخت است.</p><div id="listing-list"></div>
             <form id="compare-form" class="workspace-form">
@@ -139,6 +148,17 @@
             </form>
             <div id="saved-search-list"></div>
           </section>
+          <section class="panel" id="pre-market-panel"><h2>فایل‌های زیرمینی و انتشار خصوصی</h2><p>مالکی که نمی‌خواهد فایلش در دیوار و شیپور بیاید، اول به خریداران منتخب خودمان نشان داده می‌شود. تا وقتی فایل زیرمینی است، در تطبیق و جست‌وجوی ذخیره‌شده دیده نمی‌شود و پیشنهاد روی آن هم فقط از خریدار مورد اعتماد پذیرفته می‌شود.</p><div id="pre-market-list"></div></section>
+          <section class="panel"><h2>پیشنهادها و مذاکره</h2><p>پیشنهاد هر خریدار با فاصله‌اش از قیمت درخواستی ثبت می‌شود؛ با قبول یک پیشنهاد، بقیهٔ پیشنهادهای زندهٔ همان فایل رد می‌شوند.</p>
+            <form id="offer-form" class="workspace-form">
+              <label>فایل<select name="listing_id" required></select></label>
+              <label>خریدار<select name="lead_id" required></select></label>
+              <label>مبلغ پیشنهادی (قیمت یا اجارهٔ ماهانه)<input name="amount" inputmode="numeric" dir="ltr" required></label>
+              <label>یادداشت<input name="note" maxlength="200"></label>
+              <button class="primary-button" type="submit">ثبت پیشنهاد</button>
+            </form>
+            <div id="offer-list"></div>
+          </section>
           <section class="panel"><h2>فایل‌های قدیمی</h2><p>فایلی که بیش از ۱۴ روز به‌روزرسانی نشده، احتمالاً فروخته یا اجاره شده است. با ویرایش، تاریخ تازگی به‌روز می‌شود.</p><div id="stale-list"></div></section>
           <section class="panel" id="channel-panel"><h2>اتصال کانال‌ها</h2><p>برای هر کانال یک کلید بسازید و آن را در تنظیمات webhook همان کانال بگذارید. پیام‌های تکراری دوباره ثبت نمی‌شوند.</p>
             <form id="channel-form" class="workspace-form">
@@ -163,6 +183,7 @@
         <section id="reports-view" class="workspace-view" hidden>
           <section class="panel"><h2>اندازه‌گیری پایلوت</h2><p>محاسبه بر اساس پیام‌ها و وضعیت‌های ثبت‌شده؛ نبود داده با صفرِ ساختگی جایگزین نمی‌شود.</p><div id="report"></div></section>
           <section class="panel"><h2>سلامت کانال‌ها</h2><p>هر کانال چه تعداد مشتری آورده و چند نفرشان بی‌پاسخ مانده‌اند؛ تصمیم می‌گیرید کدام کانال را جدی‌تر بگیرید.</p><div id="source-health"></div></section>
+          <section class="panel"><h2>مقایسهٔ محله‌ها</h2><p>کدام محله موجودی بیشتر، قیمت متری پایین‌تر و فایل تازه‌تری دارد. فقط از فایل‌های همین دفتر ساخته می‌شود.</p><div id="neighborhood-insights"></div></section>
         </section>
       </div>
     </section>

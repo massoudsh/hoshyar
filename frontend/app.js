@@ -91,7 +91,7 @@ async function loadWorkspace() {
     ? 'نمای مدیر: همه مشتریان و فایل‌های دفتر'
     : `نمای مشاور: ${viewer.name} — فقط مشتریان خودتان`;
   document.querySelectorAll('.nav-item[data-view="team"]').forEach((item) => { item.hidden = !isManager; });
-  document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel').forEach((node) => { node.hidden = !isManager; });
+  document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel, #pre-market-panel').forEach((node) => { node.hidden = !isManager; });
   if (!isManager && !views[currentView()]) showView('followups');
   setStatus('دفتر متصل است. اطلاعات این صفحه از سرور خوانده شده است.');
   render();
@@ -110,6 +110,8 @@ function render() {
   renderCold();
   renderLeads();
   renderListings();
+  renderPreMarket();
+  renderOffers();
   renderQueue();
   renderCompareOptions();
   renderSavedSearches();
@@ -119,6 +121,7 @@ function render() {
   renderPerformance();
   renderReport();
   renderSourceHealth();
+  renderNeighborhoodInsights();
 }
 
 function renderReminders() {
@@ -148,6 +151,8 @@ function renderStats() {
     ['نرخ تبدیل', leads.length ? percent(measurement.current.conversion_rate) : 'داده‌ای نیست'],
     ['فایل تازه‌نشده', number(dashboard.stale_listing_count)],
     ['بازدید پیش‌رو', number(dashboard.upcoming_viewings)],
+    ['پیشنهاد زنده', number(dashboard.open_offer_count)],
+    ['فایل زیرمینی', number(dashboard.pre_market_count)],
   ];
   for (const [label, value] of cards) {
     const card = element('article', 'stat-card');
@@ -389,6 +394,52 @@ function renderDetail(lead) {
     }
   });
   detail.append(visitForm);
+
+  if (!state.data.viewer || state.data.viewer.role === 'manager') {
+    const suggestBox = element('section', 'draft-box');
+    suggestBox.append(element('h3', '', 'پیشنهاد مشاور'));
+    suggestBox.append(element('p', 'empty', 'بر اساس فایل باز هر مشاور، نرخ تبدیل، سرعت پاسخ و سابقهٔ همین محله.'));
+    const button = element('button', 'outline-button', 'چه کسی این مشتری را بردارد؟');
+    button.type = 'button';
+    const results = element('div', '', '');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      results.replaceChildren(empty('در حال محاسبه…'));
+      try {
+        const { suggestions } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/leads/${encodeURIComponent(lead.id)}/suggested-assignee`);
+        results.replaceChildren();
+        for (const item of suggestions.slice(0, 3)) {
+          const row = element('div', 'lead-row');
+          row.append(element('strong', '', item.agent.name));
+          row.append(element('span', 'tag', `${number(item.open_leads)} مشتری باز`));
+          row.append(element('span', 'tag', `تبدیل ${percent(item.conversion_rate)}`));
+          row.append(element('span', 'tag', item.response_hours === null ? 'بدون پاسخ ثبت‌شده' : `پاسخ ${number(item.response_hours, ' ساعت')}`));
+          if (item.reasons.length) row.append(element('span', 'tag', ASSIGN_REASONS[item.reasons[0]] || item.reasons[0]));
+          const assign = element('button', 'outline-button', 'تخصیص');
+          assign.type = 'button';
+          assign.addEventListener('click', async () => {
+            assign.disabled = true;
+            try {
+              await api('POST', `/v1/tenants/${encodeURIComponent(state.tenant)}/leads/${encodeURIComponent(lead.id)}/assignment`, { agent_id: item.agent.id });
+              await loadWorkspace();
+              setStatus(`این مشتری به ${item.agent.name} سپرده شد.`);
+            } catch (error) {
+              setStatus(`تخصیص انجام نشد: ${error.message}`, true);
+              assign.disabled = false;
+            }
+          });
+          row.append(assign);
+          results.append(row);
+        }
+      } catch (error) {
+        results.replaceChildren(empty(`پیشنهاد خوانده نشد: ${error.message}`));
+      } finally {
+        button.disabled = false;
+      }
+    });
+    suggestBox.append(button, results);
+    detail.append(suggestBox);
+  }
 }
 
 const REASONS = {
@@ -439,6 +490,7 @@ function listingRow(listing) {
   row.append(element('strong', '', listing.title));
   row.append(element('span', 'tag', listing.neighborhood));
   row.append(element('span', 'tag', listing.deal_type === 'rent' ? 'رهن و اجاره' : 'فروش'));
+  if (listing.market_status === 'pre_market') row.append(element('span', 'tag critical', 'زیرمینی'));
   row.append(element('span', 'tag', listingLabel(listing)));
   row.append(element('span', 'tag', listing.bedrooms ? `${number(listing.bedrooms)} خواب` : 'بدون خواب'));
   if (listing.area) row.append(element('span', 'tag', `${number(listing.area)} متر`));
@@ -555,6 +607,22 @@ async function listingAction(listing, action, button, message) {
     setStatus(`انجام نشد: ${error.message}`, true);
     button.disabled = false;
   }
+}
+
+function renderOfferOptions() {
+  const form = $('#offer-form');
+  const listingSelect = form.elements.listing_id;
+  const currentListing = listingSelect.value;
+  listingSelect.replaceChildren(new Option('انتخاب فایل', ''));
+  for (const listing of state.data.listings) {
+    listingSelect.append(new Option(`${listing.title} — ${listing.neighborhood} — ${listingLabel(listing)}`, listing.id));
+  }
+  if (currentListing) listingSelect.value = currentListing;
+  const leadSelect = form.elements.lead_id;
+  const currentLead = leadSelect.value;
+  leadSelect.replaceChildren(new Option('انتخاب خریدار', ''));
+  for (const lead of state.data.leads) leadSelect.append(new Option(lead.name || lead.contact, lead.id));
+  if (currentLead) leadSelect.value = currentLead;
 }
 
 function renderCompareOptions() {
@@ -850,6 +918,7 @@ $('#listing-form').addEventListener('submit', async (event) => {
       rent: dealType === 'rent' ? parseAmount(String(data.get('rent') || '')) : null,
       area: data.get('area') ? Number(String(data.get('area')).replace(/[^\d.]/g, '')) : null,
     };
+    if (!form.dataset.editing) payload.market_status = data.get('pre_market') ? 'pre_market' : 'active';
     if (dealType === 'sale' && !payload.price) throw new Error('برای فایل فروش، قیمت کل لازم است');
     if (dealType === 'rent' && !payload.deposit && !payload.rent) throw new Error('رهن یا اجارهٔ ماهانه را وارد کنید');
   } catch (error) {
@@ -1080,3 +1149,234 @@ $('#search-form').addEventListener('submit', async (event) => {
 });
 
 $('#today').textContent = new Intl.DateTimeFormat('fa-IR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
+
+const OFFER_STATUSES = {
+  open: 'زنده', countered: 'پاسخ متقابل', accepted: 'قبول‌شده', rejected: 'ردشده', withdrawn: 'پس‌گرفته',
+};
+
+const ASSIGN_REASONS = {
+  'no open leads right now': 'بار کاری خالی',
+  'strong conversion rate': 'نرخ تبدیل بالا',
+  'replies within hours': 'پاسخ سریع',
+  'has worked this neighbourhood': 'سابقهٔ همین محله',
+};
+
+function offerAmount(offer, listing) {
+  return listing && listing.deal_type === 'rent' ? offer.rent : offer.price;
+}
+
+function renderOffers() {
+  renderOfferOptions();
+  const container = $('#offer-list');
+  container.replaceChildren();
+  const offers = state.data.offers || [];
+  if (!offers.length) return container.append(empty('پیشنهادی ثبت نشده است.'));
+  for (const offer of offers) {
+    const listing = state.data.listings.find((item) => item.id === offer.listing_id);
+    const lead = state.data.leads.find((item) => item.id === offer.lead_id);
+    const row = element('div', 'lead-row');
+    row.append(element('strong', '', listing ? listing.title : 'فایل'));
+    row.append(element('span', 'tag', lead ? (lead.name || lead.contact) : 'خریدار'));
+    row.append(element('span', 'tag', offerAmount(offer, listing) ? amount(offerAmount(offer, listing)) : 'بدون مبلغ'));
+    if (offer.deposit) row.append(element('span', 'tag', `رهن ${amount(offer.deposit)}`));
+    const asking = listing && (listing.deal_type === 'rent' ? listing.rent : listing.price);
+    const offered = offerAmount(offer, listing);
+    if (asking && offered) {
+      const pct = (offered - asking) / asking * 100;
+      row.append(element('span', `tag ${pct < -10 ? 'overdue' : ''}`.trim(), `${number(pct)}٪ نسبت به قیمت`));
+    }
+    row.append(element('span', 'tag', OFFER_STATUSES[offer.status] || offer.status));
+    if (offer.status === 'open' || offer.status === 'countered') {
+      for (const [status, label] of [['countered', 'پاسخ متقابل'], ['accepted', 'قبول'], ['rejected', 'رد']]) {
+        const button = element('button', 'outline-button', label);
+        button.type = 'button';
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try {
+            await api('PATCH', `/v1/tenants/${encodeURIComponent(state.tenant)}/offers/${encodeURIComponent(offer.id)}`, { status });
+            await loadWorkspace();
+            setStatus(status === 'accepted' ? 'پیشنهاد قبول شد و بقیهٔ پیشنهادهای زنده رد شدند.' : 'وضعیت پیشنهاد به‌روز شد.');
+          } catch (error) {
+            setStatus(`وضعیت ذخیره نشد: ${error.message}`, true);
+            button.disabled = false;
+          }
+        });
+        row.append(button);
+      }
+    }
+    container.append(row);
+  }
+}
+
+async function renderPreMarket() {
+  const container = $('#pre-market-list');
+  container.replaceChildren();
+  const files = state.data.listings.filter((listing) => listing.market_status === 'pre_market');
+  if (!files.length) return container.append(empty('فایل زیرمینی‌ای نیست.'));
+  for (const listing of files) {
+    const card = element('div', 'pre-market-card');
+    const head = element('div', 'lead-row');
+    head.append(element('strong', '', listing.title));
+    head.append(element('span', 'tag', listing.neighborhood));
+    head.append(element('span', 'tag', listingLabel(listing)));
+    const release = element('button', 'outline-button', 'انتشار در دفتر');
+    release.type = 'button';
+    release.addEventListener('click', async () => {
+      release.disabled = true;
+      try {
+        await api('POST', `/v1/tenants/${encodeURIComponent(state.tenant)}/listings/${encodeURIComponent(listing.id)}/market-status`, { status: 'active' });
+        await loadWorkspace();
+        setStatus('فایل منتشر شد؛ از این پس در تطبیق و جست‌وجوی ذخیره‌شده دیده می‌شود.');
+      } catch (error) {
+        setStatus(`انتشار انجام نشد: ${error.message}`, true);
+        release.disabled = false;
+      }
+    });
+    head.append(release);
+    card.append(head);
+    const body = element('div', '', '');
+    card.append(body);
+    container.append(card);
+    loadPreMarketCandidates(listing, body);
+  }
+}
+
+async function loadPreMarketCandidates(listing, container) {
+  container.replaceChildren(empty('در حال خواندن خریداران مناسب…'));
+  try {
+    const shared = (state.data.pre_market_shares || []).filter((share) => share.listing_id === listing.id);
+    const { candidates } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/listings/${encodeURIComponent(listing.id)}/pre-market-candidates`);
+    container.replaceChildren();
+    if (shared.length) {
+      const names = shared.map((share) => {
+        const lead = state.data.leads.find((item) => item.id === share.lead_id);
+        return lead ? (lead.name || lead.contact) : 'خریدار';
+      });
+      container.append(element('p', 'empty', `قبلاً خصوصی دیده‌اند: ${names.join('، ')}`));
+    }
+    if (!candidates.length) return container.append(empty('خریدار دیگری با این فایل جور نیست.'));
+    const form = element('form', 'workspace-form');
+    for (const item of candidates) {
+      const label = element('label', 'check-label');
+      const box = element('input');
+      box.type = 'checkbox';
+      box.name = 'lead_ids';
+      box.value = item.lead.id;
+      box.checked = true;
+      label.append(box, document.createTextNode(` ${item.lead.name || item.lead.contact} — ${item.reasons.join('، ')}`));
+      form.append(label);
+    }
+    const submit = element('button', 'primary-button', 'اشتراک خصوصی با انتخاب‌شده‌ها');
+    submit.type = 'submit';
+    form.append(submit);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const leadIds = new FormData(form).getAll('lead_ids');
+      if (!leadIds.length) return setStatus('دست‌کم یک خریدار را انتخاب کنید.', true);
+      submit.disabled = true;
+      try {
+        await api('POST', `/v1/tenants/${encodeURIComponent(state.tenant)}/listings/${encodeURIComponent(listing.id)}/pre-market-share`, { lead_ids: leadIds });
+        await loadWorkspace();
+        setStatus('فایل خصوصی برای خریداران انتخاب‌شده فرستاده شد.');
+      } catch (error) {
+        setStatus(`اشتراک انجام نشد: ${error.message}`, true);
+        submit.disabled = false;
+      }
+    });
+    container.append(form);
+  } catch (error) {
+    container.replaceChildren(empty(`خریداران مناسب خوانده نشد: ${error.message}`));
+  }
+}
+
+async function renderNeighborhoodInsights() {
+  const container = $('#neighborhood-insights');
+  container.replaceChildren();
+  try {
+    const { neighborhoods } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/neighborhood-insights`);
+    if (!neighborhoods.length) return container.append(empty('برای مقایسه، دست‌کم یک فایل لازم است.'));
+    for (const row of neighborhoods) {
+      const line = element('div', 'lead-row');
+      line.append(element('strong', '', row.neighborhood));
+      line.append(element('span', 'tag', `${number(row.listing_count)} فایل`));
+      line.append(element('span', 'tag', `${number(row.sale_count)} فروش · ${number(row.rent_count)} رهن`));
+      line.append(element('span', 'tag', row.average_price_per_meter ? `متری ${amount(row.average_price_per_meter)}` : 'متراژ ثبت نشده'));
+      line.append(element('span', 'tag', row.average_rent ? `اجارهٔ میانگین ${amount(row.average_rent)}` : 'بدون فایل اجاره'));
+      line.append(element('span', 'tag', row.average_days_on_market === null ? '—' : `${number(row.average_days_on_market)} روز بازار`));
+      line.append(element('span', 'tag', `تأیید حضوری ${percent(row.verified_share)}`));
+      container.append(line);
+    }
+  } catch (error) {
+    container.append(empty(`مقایسهٔ محله‌ها خوانده نشد: ${error.message}`));
+  }
+}
+
+$('#search-listings-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = fields(form);
+  const container = $('#search-results');
+  container.replaceChildren(empty('در حال جست‌وجو…'));
+  try {
+    const query = new URLSearchParams({ q: String(data.q).trim() });
+    if (data.include_pre_market) query.set('include_pre_market', 'true');
+    const { filters, results } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/listings/search?${query}`);
+    container.replaceChildren();
+    const understood = [];
+    if (filters.deal_type) understood.push(filters.deal_type === 'rent' ? 'رهن و اجاره' : 'فروش');
+    if (filters.neighborhood) understood.push(filters.neighborhood);
+    if (filters.bedrooms !== null && filters.bedrooms !== undefined) understood.push(`${number(filters.bedrooms)} خواب`);
+    if (filters.max_price) understood.push(`تا ${amount(filters.max_price)}`);
+    if (filters.max_rent) understood.push(`اجاره تا ${amount(filters.max_rent)}`);
+    if (filters.max_deposit) understood.push(`رهن تا ${amount(filters.max_deposit)}`);
+    container.append(element('p', 'empty', understood.length ? `فهمیدم: ${understood.join(' · ')}` : 'فیلتر مشخصی از جمله برداشت نشد.'));
+    if (!results.length) return container.append(empty('فایلی با این شرایط پیدا نشد.'));
+    for (const result of results) {
+      const row = listingRow(result.listing);
+      for (const reason of result.reasons) row.append(element('span', 'tag', SEARCH_REASONS[reason] || reason));
+      container.append(row);
+    }
+  } catch (error) {
+    container.replaceChildren(empty(`جست‌وجو انجام نشد: ${error.message}`));
+  }
+});
+
+const SEARCH_REASONS = {
+  'same neighborhood as the request': 'همان محله',
+  'within the stated budget': 'در بودجه',
+  'within the stated rental budget': 'در بودجهٔ رهن و اجاره',
+  'area close to the request': 'متراژ نزدیک',
+};
+
+$('#offer-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = fields(form);
+  const listing = state.data.listings.find((item) => item.id === data.listing_id);
+  if (!listing) return setStatus('ابتدا فایل را انتخاب کنید.', true);
+  let amountValue;
+  try {
+    amountValue = parseAmount(String(data.amount));
+  } catch (error) {
+    return setStatus(`پیشنهاد ثبت نشد: ${error.message}`, true);
+  }
+  const payload = { listing_id: data.listing_id, lead_id: data.lead_id };
+  if (listing.deal_type === 'rent') payload.rent = amountValue;
+  else payload.price = amountValue;
+  if (data.note) payload.note = String(data.note).trim();
+  const submit = form.querySelector('button[type=submit]');
+  submit.disabled = true;
+  try {
+    const result = await api('POST', `/v1/tenants/${encodeURIComponent(state.tenant)}/offers`, payload);
+    await loadWorkspace();
+    form.elements.amount.value = '';
+    form.elements.note.value = '';
+    const gap = result.gap;
+    setStatus(gap.gap === null ? 'پیشنهاد ثبت شد.'
+      : `پیشنهاد ثبت شد؛ ${number(gap.gap_percent)}٪ نسبت به قیمت درخواستی.`);
+  } catch (error) {
+    setStatus(`پیشنهاد ثبت نشد: ${error.message}`, true);
+  } finally {
+    submit.disabled = false;
+  }
+});
