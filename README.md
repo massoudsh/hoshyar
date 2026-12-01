@@ -138,11 +138,20 @@ python3 -m unittest discover -s tests -v
 
 The suite covers the domain service, SQLite persistence, API authentication and tenant isolation, channel webhooks, HTTP endpoints and a golden-set regression check for Persian intent extraction.
 
+The pre-market privacy contract has its own regression suite (issue #18); run it alone with:
+
+```sh
+python3 -m unittest tests.test_pre_market_privacy -v
+```
+
+It proves an unreleased file stays out of Persian search, matching, follow-up match counts, reply drafts, saved-search alerts and matches, offers, price trends and neighbourhood insights, that sharing exposes it only to the named buyer, and that release is manager-only, idempotent and irreversible.
+
 ## Security
 
 - **Tenant isolation:** every domain read and write validates that the lead, agent or listing belongs to the authenticated tenant; cross-tenant access raises before any mutation.
 - **Credentials at rest:** office API keys and session tokens are SHA-256 digests; member passwords are PBKDF2-SHA256 (200 000 rounds, per-user salt). Nothing is compared with `==`.
 - **Roles:** an advisor sees only their assigned leads and cannot manage the team, listings or channel secrets; those actions require a manager session or the office key.
+- **Pre-market files:** an unreleased file is excluded from buyer search, matching, saved-search alerts and matches, offers from unshared buyers, price trends and neighbourhood insights; a manager releases it, and a released file cannot be hidden again.
 - **Channel webhooks:** each channel gets its own secret, hashed at rest, supplied in `X-Channel-Secret`; deliveries are deduplicated by provider message id.
 - **Request handling:** 1 MB body cap, rejected `Transfer-Encoding` and malformed lengths, `nosniff` on responses, `no-store` on JSON.
 - **Secrets hygiene:** `.env` is gitignored, [`.env.example`](.env.example) lists every variable with no real values, and `gitleaks` runs on every push and pull request.

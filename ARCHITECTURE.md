@@ -59,6 +59,7 @@ Assets: office lead data, member credentials, channel secrets, the bootstrap key
 | Threat | Control | Residual risk |
 | --- | --- | --- |
 | Cross-tenant data access | Every domain method validates tenant ownership; API key and session token map to exactly one tenant | A bug in a new endpoint that skips `_tenant` validation |
+| Pre-market file leak | Unreleased files are filtered from search, matching, saved-search alerts and matches, offers from unshared buyers, price trends and neighbourhood insights; release is manager-only and one-way | Staff still see the file in the workspace; a new buyer-facing surface must remember the filter (`tests/test_pre_market_privacy.py` guards the known ones) |
 | Stolen office key | Keys are stored as SHA-256 digests and compared with `hmac.compare_digest` | Keys never expire; rotation is manual |
 | Impersonating a colleague | Members can carry a PBKDF2-SHA256 password (200k rounds, per-user salt) | Password is optional; a member without one signs in by name alone |
 | Forged channel webhook | Per-channel secret, hashed at rest, required in `X-Channel-Secret` | No provider signature verification (e.g. Meta's `X-Hub-Signature-256`) yet |
