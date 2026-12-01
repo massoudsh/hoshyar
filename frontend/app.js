@@ -91,7 +91,7 @@ async function loadWorkspace() {
     ? 'نمای مدیر: همه مشتریان و فایل‌های دفتر'
     : `نمای مشاور: ${viewer.name} — فقط مشتریان خودتان`;
   document.querySelectorAll('.nav-item[data-view="team"]').forEach((item) => { item.hidden = !isManager; });
-  document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel, #pre-market-panel').forEach((node) => { node.hidden = !isManager; });
+  document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel, #pre-market-panel, #search-listings-panel').forEach((node) => { node.hidden = !isManager; });
   if (!isManager && !views[currentView()]) showView('followups');
   setStatus('دفتر متصل است. اطلاعات این صفحه از سرور خوانده شده است.');
   render();
