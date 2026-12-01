@@ -52,6 +52,8 @@ def price_trend(listings, tenant_id: str, neighborhood: str | None = None,
     scoped = [
         listing for listing in listings
         if listing.tenant_id == tenant_id and listing.deal_type == "sale"
+        # An unreleased file must not move an average a buyer can read back out of the trend.
+        and getattr(listing, "market_status", "active") == "active"
         and (neighborhood is None or listing.neighborhood == neighborhood)
     ]
     buckets: dict[str, list[int]] = {}
@@ -461,7 +463,10 @@ def neighborhood_insights(listings, tenant_id: str, now: datetime | None = None)
     rather than being smoothed into a market average it does not have.
     """
     now = now or datetime.now(timezone.utc)
-    scoped = [listing for listing in listings if listing.tenant_id == tenant_id]
+    scoped = [
+        listing for listing in listings
+        if listing.tenant_id == tenant_id and getattr(listing, "market_status", "active") == "active"
+    ]
     grouped: dict[str, list] = {}
     for listing in scoped:
         grouped.setdefault(listing.neighborhood, []).append(listing)

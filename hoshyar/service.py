@@ -69,7 +69,11 @@ class HoshyarService:
 
     def matches_for_search(self, tenant_id: str, search_id: str) -> list[dict]:
         search = self._search(tenant_id, search_id)
-        listings = [listing for listing in self.listings.values() if listing.tenant_id == tenant_id]
+        # A saved search is buyer-facing demand; a pre-market file is released to it only after the owner agrees.
+        listings = [
+            listing for listing in self.listings.values()
+            if listing.tenant_id == tenant_id and listing.market_status == "active"
+        ]
         return [{"listing": listing, "reasons": ["fits the saved search"]} for listing in features.saved_search_matches(search, listings)]
 
     def new_listing_alerts(self, listing_id: str) -> list[dict]:
@@ -201,7 +205,8 @@ class HoshyarService:
             # Re-hiding a released file would erase the fact that buyers already saw it.
             raise ValueError("a released file cannot go back to pre-market")
         listing.market_status = status
-        if status == "active":
+        if status == "active" and listing.released_at is None:
+            # Repeating the release must not rewrite the moment the file became public.
             listing.released_at = datetime.now(timezone.utc)
         return listing
 
