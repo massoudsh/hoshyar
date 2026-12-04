@@ -21,7 +21,9 @@ def create_server(database_path: str | Path, bootstrap_key: str, host: str = "12
         def do_GET(self) -> None:
             assets = {"/": ("index.html", "text/html; charset=utf-8"),
                       "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-                      "/app.js": ("app.js", "text/javascript; charset=utf-8")}
+                      "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                      "/shortlist": ("shortlist.html", "text/html; charset=utf-8"),
+                      "/shortlist.js": ("shortlist.js", "text/javascript; charset=utf-8")}
             if self.path in assets:
                 filename, content_type = assets[self.path]
                 content = (Path(__file__).resolve().parent.parent / "frontend" / filename).read_bytes()
@@ -29,6 +31,9 @@ def create_server(database_path: str | Path, bootstrap_key: str, host: str = "12
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
                 self.send_header("X-Content-Type-Options", "nosniff")
+                if self.path == "/shortlist":
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(content)
                 return

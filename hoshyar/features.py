@@ -286,7 +286,7 @@ def viewing_reminders(viewings, agent_names: dict[str, str], lead_names: dict[st
     horizon = now + timedelta(hours=within_hours)
     due = [
         viewing for viewing in viewings
-        if viewing.status == "scheduled" and now <= viewing.starts_at <= horizon
+        if viewing.status in {"scheduled", "proposed", "confirmed", "rescheduled"} and now <= viewing.starts_at <= horizon
     ]
     return [{
         "id": viewing.id,

@@ -56,6 +56,18 @@ class HoshyarApi:
                     self.store.delete_session(self._hash(token))
                 return 200, {"status": "signed out"}
 
+            if path == "/v1/client-shortlist" and method in {"GET", "POST"}:
+                token = headers.get("x-shortlist-token", "")
+                if len(token) != 43:
+                    return 404, {"error": "shortlist unavailable"}
+                service = self.store.load()
+                result = service.client_shortlist(token, payload if method == "POST" else None)
+                if result is None:
+                    return 404, {"error": "shortlist unavailable"}
+                if method == "POST":
+                    self.store.save(service)
+                return 200, self._json(result)
+
             route = path.split("?", 1)[0]
             parts = route.strip("/").split("/")
             if len(parts) < 3 or parts[:2] != ["v1", "tenants"]:
@@ -75,10 +87,63 @@ class HoshyarApi:
                 if len(parts) == 6 and parts[3] == "listings" and parts[5] in {"market-status", "pre-market-share"}:
                     raise PermissionError("manager role required")
 
+            advisor = member is not None and member.role != "manager"
+
+            def scoped_lead(lead_id):
+                lead = service._lead(tenant_id, lead_id)
+                if advisor and lead.assigned_agent_id != member.id:
+                    raise PermissionError("assigned lead required")
+                return lead
+
+            if method == "GET" and parts[3:] == ["workflows"]:
+                visible = {lead.id for lead in service._tenant_leads(tenant_id)
+                           if not advisor or lead.assigned_agent_id == member.id}
+                return 200, self._json({
+                    "playbook": service.followup_playbook(tenant_id, member.id if advisor else None),
+                    "shortlists": [row for row in service.client_shortlists.values()
+                                   if row["tenant_id"] == tenant_id and row["lead_id"] in visible],
+                    "viewings": [row for row in service.viewings.values()
+                                 if row.tenant_id == tenant_id and row.lead_id in visible],
+                    "deals": [row for row in service.deals.values()
+                              if row["tenant_id"] == tenant_id and row["lead_id"] in visible],
+                })
+            if len(parts) == 6 and parts[3] == "leads" and parts[5] in {"shortlists", "intake", "check-in"}:
+                lead_id, action = parts[4:]
+                scoped_lead(lead_id)
+                if action == "intake" and method == "GET":
+                    return 200, self._json(service.review_intake(tenant_id, lead_id))
+                if action == "intake" and method == "PATCH":
+                    intent = service.apply_intake(tenant_id, lead_id, self._required(payload, "message_id"), payload)
+                    self.store.save(service)
+                    return 200, {"intent": self._json(intent)}
+                if action == "shortlists" and method == "POST":
+                    row, token = service.create_client_shortlist(tenant_id, lead_id, payload.get("listing_ids"))
+                    self.store.save(service)
+                    return 201, {"shortlist": row, "token": token}
+                if action == "shortlists" and method == "DELETE":
+                    service.revoke_client_shortlist(tenant_id, lead_id, self._required(payload, "shortlist_id"))
+                    self.store.save(service)
+                    return 200, {"status": "revoked"}
+                if action == "check-in" and method == "POST":
+                    service.complete_check_in(tenant_id, lead_id, self._required(payload, "message_id"))
+                    self.store.save(service)
+                    return 200, {"status": "done"}
+            if len(parts) == 6 and parts[3] == "offers" and parts[5] == "deal":
+                offer = service._offer(tenant_id, parts[4])
+                scoped_lead(offer.lead_id)
+                if method == "PATCH":
+                    action = self._required(payload, "action")
+                    owner_id = self._required(payload, "owner_id") if action == "plan_step" else None
+                    deal = service.update_deal(tenant_id, offer.id, action, payload.get("step_id"),
+                                               owner_id, self._moment(payload.get("due_at")))
+                    self.store.save(service)
+                    return 200, {"deal": deal}
+
             if method == "GET" and parts[3:] == ["workspace"]:
                 leads = service._tenant_leads(tenant_id)
                 if member is not None and member.role != "manager":
                     leads = [lead for lead in leads if lead.assigned_agent_id == member.id]
+                lead_ids = {lead.id for lead in leads}
                 return 200, self._json({
                     "tenant": service._tenant(tenant_id),
                     "viewer": member,
@@ -89,12 +154,12 @@ class HoshyarApi:
                     "agents": [agent for agent in service.agents.values() if agent.tenant_id == tenant_id],
                     "listings": [listing for listing in service.listings.values() if listing.tenant_id == tenant_id],
                     "saved_searches": [search for search in service.saved_searches.values() if search.tenant_id == tenant_id],
-                    "viewings": [viewing for viewing in service.viewings.values() if viewing.tenant_id == tenant_id],
+                    "viewings": [viewing for viewing in service.viewings.values() if viewing.tenant_id == tenant_id and viewing.lead_id in lead_ids],
                     "pre_market_shares": [
                         share for share in service.pre_market_shares.values() if share.tenant_id == tenant_id
                     ],
-                    "offers": [offer for offer in service.offers.values() if offer.tenant_id == tenant_id],
-                    "reminders": service.reminders(tenant_id),
+                    "offers": [offer for offer in service.offers.values() if offer.tenant_id == tenant_id and offer.lead_id in lead_ids],
+                    "reminders": [row for row in service.reminders(tenant_id) if row["lead_id"] in lead_ids],
                     "dashboard": service.dashboard(tenant_id),
                     "performance": service.agent_performance(tenant_id),
                     "measurement": service.measurement_report(tenant_id),
@@ -132,18 +197,23 @@ class HoshyarApi:
             if method == "GET" and parts[3:] == ["me"]:
                 return 200, {"viewer": self._json(member)}
             if method == "POST" and parts[3:] == ["messages"]:
+                contact = self._required(payload, "contact")
+                existing = service._lead_by_contact(tenant_id, contact)
+                if advisor and existing:
+                    scoped_lead(existing.id)
                 lead = service.ingest_message(
                     tenant_id=tenant_id,
-                    contact=self._required(payload, "contact"),
+                    contact=contact,
                     body=self._required(payload, "body"),
                     channel=self._required(payload, "channel"),
                     direction=payload.get("direction", "inbound"),
-                    agent_id=payload.get("agent_id"),
+                    agent_id=member.id if advisor else payload.get("agent_id"),
                     name=payload.get("name"),
                 )
                 self.store.save(service)
                 return 201, {"lead": self._json(lead)}
             if method == "POST" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "cold":
+                scoped_lead(parts[4])
                 lead = service.mark_cold(tenant_id, parts[4])
                 self.store.save(service)
                 return 200, {"lead": self._json(lead)}
@@ -238,18 +308,23 @@ class HoshyarApi:
             if method == "GET" and len(parts) == 6 and parts[3] == "saved-searches" and parts[5] == "matches":
                 return 200, {"matches": self._json(service.matches_for_search(tenant_id, parts[4]))}
             if method == "POST" and parts[3:] == ["viewings"]:
+                scoped_lead(self._required(payload, "lead_id"))
                 viewing = service.schedule_viewing(
                     tenant_id, self._required(payload, "lead_id"), self._required(payload, "listing_id"),
                     self._moment(self._required(payload, "starts_at")),
-                    agent_id=payload.get("agent_id", member_id), note=payload.get("note"),
+                    agent_id=member.id if advisor else payload.get("agent_id", member_id), note=payload.get("note"),
+                    duration_minutes=payload.get("duration_minutes", 30),
                 )
                 self.store.save(service)
                 return 201, {"viewing": self._json(viewing)}
             if method == "PATCH" and len(parts) == 5 and parts[3] == "viewings":
-                viewing = service.update_viewing(tenant_id, parts[4], payload.get("status"))
+                scoped_lead(service._viewing(tenant_id, parts[4]).lead_id)
+                viewing = service.update_viewing(tenant_id, parts[4], payload.get("status"),
+                                                 self._moment(payload.get("starts_at")))
                 self.store.save(service)
                 return 200, {"viewing": self._json(viewing)}
             if method == "GET" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "draft":
+                scoped_lead(parts[4])
                 return 200, self._json(service.followup_draft(tenant_id, parts[4]))
             if method == "GET" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "suggested-assignee":
                 return 200, {"suggestions": self._json(service.suggest_assignee(tenant_id, parts[4]))}
@@ -277,23 +352,27 @@ class HoshyarApi:
             if method == "GET" and parts[3:] == ["neighborhood-insights"]:
                 return 200, {"neighborhoods": self._json(service.neighborhood_insights(tenant_id))}
             if method == "POST" and parts[3:] == ["offers"]:
+                scoped_lead(self._required(payload, "lead_id"))
                 result = service.record_offer(
                     tenant_id, self._required(payload, "listing_id"), self._required(payload, "lead_id"),
                     price=self._optional_integer(payload, "price"),
                     deposit=self._optional_integer(payload, "deposit"),
                     rent=self._optional_integer(payload, "rent"),
-                    note=payload.get("note"), agent_id=payload.get("agent_id", member_id),
+                    note=payload.get("note"), agent_id=member.id if advisor else payload.get("agent_id", member_id),
                 )
                 self.store.save(service)
                 return 201, self._json(result)
             if method == "GET" and parts[3:] == ["offers"]:
                 listing_id = self._query(path).get("listing_id")
-                if listing_id:
+                if listing_id and not advisor:
                     return 200, self._json(service.offers_for_listing(tenant_id, listing_id))
                 return 200, {"offers": self._json([
                     offer for offer in service.offers.values() if offer.tenant_id == tenant_id
+                    and (not listing_id or offer.listing_id == listing_id)
+                    and (not advisor or service.leads[offer.lead_id].assigned_agent_id == member.id)
                 ])}
             if method == "PATCH" and len(parts) == 5 and parts[3] == "offers":
+                scoped_lead(service._offer(tenant_id, parts[4]).lead_id)
                 offer = service.update_offer(tenant_id, parts[4], self._required(payload, "status"))
                 self.store.save(service)
                 return 200, {"offer": self._json(offer)}
@@ -309,6 +388,7 @@ class HoshyarApi:
             if method == "GET" and parts[3:] == ["stale-listings"]:
                 return 200, {"stale": self._json(service.stale_listings(tenant_id))}
             if method == "GET" and len(parts) == 6 and parts[3] == "leads" and parts[5] == "matches":
+                scoped_lead(parts[4])
                 return 200, {"matches": self._json(service.matching_listings(tenant_id, parts[4]))}
             return 404, {"error": "not found"}
         except PermissionError as error:
