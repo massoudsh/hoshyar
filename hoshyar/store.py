@@ -50,6 +50,8 @@ class SqliteStore:
             item["id"]: self._share(item) for item in data.get("pre_market_shares", [])
         }
         service.offers = {item["id"]: self._offer(item) for item in data.get("offers", [])}
+        service.client_shortlists = data.get("client_shortlists", {})
+        service.deals = data.get("deals", {})
         service.baselines = data["baselines"]
         service.referrals = defaultdict(set, {key: set(value) for key, value in data["referrals"].items()})
         service.pilot_tenants = set(data["pilot_tenants"])
@@ -62,6 +64,9 @@ class SqliteStore:
             ]
             lead = Lead(**item)
             service.leads[lead.id] = lead
+        for offer in service.offers.values():
+            if offer.status == "accepted" and offer.listing_id in service.listings and offer.lead_id in service.leads:
+                service.ensure_deal(offer, offer.updated_at or offer.created_at)
         return service
 
     @staticmethod
@@ -95,6 +100,8 @@ class SqliteStore:
     @staticmethod
     def _viewing(item: dict) -> Viewing:
         item = {**item, "starts_at": datetime.fromisoformat(item["starts_at"])}
+        if item.get("requested_at"):
+            item["requested_at"] = datetime.fromisoformat(item["requested_at"])
         return Viewing(**item)
 
     @staticmethod
@@ -119,6 +126,8 @@ class SqliteStore:
             "viewings": [asdict(item) for item in service.viewings.values()],
             "pre_market_shares": [asdict(item) for item in service.pre_market_shares.values()],
             "offers": [asdict(item) for item in service.offers.values()],
+            "client_shortlists": service.client_shortlists,
+            "deals": service.deals,
             "baselines": service.baselines,
             "referrals": {key: sorted(value) for key, value in service.referrals.items()},
             "pilot_tenants": sorted(service.pilot_tenants),

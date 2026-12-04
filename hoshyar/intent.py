@@ -148,6 +148,34 @@ def extract_intent(text: str) -> Intent:
     )
 
 
+_SHORT_RENT = re.compile(r"(?P<deposit>\d+(?:\.\d+)?)\s*(?:پیش|رهن)\s*[,،]\s*(?:تا\s*)?(?P<rent>\d+(?:\.\d+)?)(?![\d.])(?:\s*(?:اجاره|ماهانه))?(?=\s*[؟.!]?\s*$)")
+
+
+def intake_preview(old: Intent, text: str) -> tuple[Intent, str | None]:
+    """Use conversation context for labeled corrections; never silently apply guessed units."""
+    cleaned = _normalize(text)
+    short = _SHORT_RENT.search(cleaned)
+    if short:
+        return Intent(purpose="rent", neighborhood=extract_intent(text).neighborhood or old.neighborhood,
+                      deposit=int(float(short["deposit"]) * 1_000_000), rent=int(float(short["rent"]) * 1_000_000),
+                      urgency=old.urgency, confidence=0.5), "آیا مبلغ پیش و اجارهٔ ماهانه هر دو به میلیون تومان هستند؟"
+    correction = re.split(r"(?:نه|ببخشید|اصلاح می‌کنم)[،,:]\s*", cleaned)[-1]
+    new = extract_intent(correction)
+    if new.purpose == "rent" or (new.purpose is None and old.purpose == "rent"):
+        if new.purpose is None and new.price is not None:
+            deposit, rent = _rental_amounts(correction)
+            if deposit is None and rent is None:
+                return old, "این مبلغ برای ودیعه است یا اجارهٔ ماهانه؟"
+            new = Intent(purpose="rent", neighborhood=new.neighborhood, deposit=deposit, rent=rent,
+                         urgency=new.urgency, confidence=new.confidence)
+        elif new.purpose == "rent" and new.rent is None and new.deposit is None:
+            if any(_amount(match) is not None for match in _AMOUNT.finditer(correction)):
+                return merge_intent(old, new), "این مبلغ برای ودیعه است یا اجارهٔ ماهانه؟"
+    if new.purpose and new.purpose != old.purpose:
+        old = Intent(neighborhood=old.neighborhood, urgency=old.urgency)
+    return merge_intent(old, new), None
+
+
 def merge_intent(old: Intent, new: Intent) -> Intent:
     return Intent(
         purpose=new.purpose or old.purpose,

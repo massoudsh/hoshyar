@@ -186,3 +186,13 @@ A runnable prototype is implemented in this repository; production hardening and
 ## License
 
 See [LICENSE](LICENSE).
+
+## Brokerage workflows
+
+- **Follow-up:** New inquiries appear in the follow-up playbook with a one-hour response deadline. Unassigned leads go to the manager queue. Recording a reply starts a 24-hour check-in; a subsequent inbound message replaces it with a new response task. Deadlines are elapsed time, not office hours, and no messages are sent automatically.
+- **Private shortlist:** From a lead, choose up to 12 active listings and copy the seven-day link. Anyone with the link can see that shortlist and respond, so share it privately over HTTPS. The advisor can revoke it; Hoshyar stores only the token hash. Pre-market files are excluded.
+- **Persian intake:** Review or correct the interpreted deal type, neighborhood and amounts before applying an ambiguous request to matching. Amounts are in toman; the clarification is shown to the advisor, not sent automatically.
+- **Viewings:** Propose a time, then share a shortlist containing the listing so the client can confirm or request a new time. Advisors can record cancellation, completion or a no-show. Conflicts are checked against the lead and assigned advisor for the appointment duration (30 minutes by default).
+- **Closing:** Accepting an offer opens a sale or rental checklist in the lead detail. Complete the steps before marking the deal closed, or mark it as fallen through. There is no SMS, document upload or e-signature integration.
+
+Focused regression command: `python3 -m unittest tests.test_brokerage_workflows -v`.

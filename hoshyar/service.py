@@ -5,14 +5,16 @@ from datetime import datetime, timedelta, timezone
 from statistics import mean
 
 from . import features
-from .intent import extract_intent, merge_intent
+from .intent import intake_preview
 from .models import Agent, Lead, Listing, Message, Offer, PreMarketShare, SavedSearch, Tenant, Viewing, new_id
+
+from .workflows import BrokerageWorkflows, LIVE_VIEWINGS
 
 
 PILOT_LIMIT = 5
 
 
-class HoshyarService:
+class HoshyarService(BrokerageWorkflows):
     """In-memory product core; persistence and channel adapters belong at the boundary."""
 
     def __init__(self) -> None:
@@ -24,6 +26,8 @@ class HoshyarService:
         self.viewings: dict[str, Viewing] = {}
         self.pre_market_shares: dict[str, PreMarketShare] = {}
         self.offers: dict[str, Offer] = {}
+        self.client_shortlists: dict[str, dict] = {}
+        self.deals: dict[str, dict] = {}
         self.baselines: dict[str, dict[str, float]] = {}
         self.referrals: dict[str, set[str]] = defaultdict(set)
         self.pilot_tenants: set[str] = set()
@@ -100,32 +104,59 @@ class HoshyarService:
                 })
         return alerts
 
+    def _viewing(self, tenant_id: str, viewing_id: str) -> Viewing:
+        viewing = self.viewings.get(viewing_id)
+        if viewing is None or viewing.tenant_id != tenant_id:
+            raise ValueError("unknown viewing")
+        return viewing
+
+    def _check_viewing_slot(self, tenant_id, lead_id, agent_id, starts_at, duration, skip_id=None):
+        if not isinstance(starts_at, datetime) or starts_at.utcoffset() is None:
+            raise ValueError("starts_at must be a date and time with a timezone")
+        ends_at = starts_at + timedelta(minutes=duration)
+        for other in self.viewings.values():
+            if (other.id != skip_id and other.tenant_id == tenant_id and other.status in LIVE_VIEWINGS
+                    and (other.lead_id == lead_id or (agent_id is not None and other.agent_id == agent_id))
+                    and starts_at < other.starts_at + timedelta(minutes=other.duration_minutes)
+                    and other.starts_at < ends_at):
+                raise ValueError("viewing conflicts with an existing appointment")
+
     def schedule_viewing(self, tenant_id: str, lead_id: str, listing_id: str, starts_at: datetime,
-                         agent_id: str | None = None, note: str | None = None) -> Viewing:
-        """Book a showing against a real lead and a real file; both must belong to the office."""
-        self._lead(tenant_id, lead_id)
+                         agent_id: str | None = None, note: str | None = None,
+                         duration_minutes: int = 30) -> Viewing:
+        lead = self._lead(tenant_id, lead_id)
         self._listing(tenant_id, listing_id)
+        agent_id = agent_id or lead.assigned_agent_id
         if agent_id is not None:
             self._agent(tenant_id, agent_id)
-        if not isinstance(starts_at, datetime):
-            raise ValueError("starts_at must be a date and time")
+        if type(duration_minutes) is not int or not 5 <= duration_minutes <= 240:
+            raise ValueError("duration must be 5 to 240 minutes")
+        self._check_viewing_slot(tenant_id, lead_id, agent_id, starts_at, duration_minutes)
         viewing = Viewing(
             id=new_id("viewing"), tenant_id=tenant_id, lead_id=lead_id, listing_id=listing_id,
-            starts_at=starts_at, agent_id=agent_id, note=note,
+            starts_at=starts_at, agent_id=agent_id, note=note, status="proposed",
+            duration_minutes=duration_minutes,
         )
         self.viewings[viewing.id] = viewing
         return viewing
 
-    def update_viewing(self, tenant_id: str, viewing_id: str, status: str) -> Viewing:
-        if status not in {"scheduled", "done", "cancelled"}:
-            raise ValueError("status must be scheduled, done or cancelled")
-        try:
-            viewing = self.viewings[viewing_id]
-        except KeyError as error:
-            raise ValueError("unknown viewing") from error
-        if viewing.tenant_id != tenant_id:
-            raise ValueError("cross-tenant access denied")
+    def update_viewing(self, tenant_id: str, viewing_id: str, status: str, starts_at=None) -> Viewing:
+        viewing = self._viewing(tenant_id, viewing_id)
+        if status not in ("confirmed", "rescheduled", "done", "cancelled", "no_show", "scheduled"):
+            raise ValueError("invalid viewing status")
+        if viewing.status not in LIVE_VIEWINGS:
+            if viewing.status == status:
+                return viewing
+            raise ValueError("viewing already finished")
+        if status == "rescheduled":
+            self._check_viewing_slot(tenant_id, viewing.lead_id, viewing.agent_id, starts_at,
+                                     viewing.duration_minutes, viewing.id)
+            viewing.starts_at = starts_at
+            viewing.revision += 1
+        elif starts_at is not None:
+            raise ValueError("use rescheduled to change the viewing time")
         viewing.status = status
+        viewing.requested_at = None
         return viewing
 
     def reminders(self, tenant_id: str, now: datetime | None = None, within_hours: int = 24) -> list[dict]:
@@ -327,16 +358,29 @@ class HoshyarService:
         self.offers[offer.id] = offer
         return {"offer": offer, "gap": features.offer_gap(offer, listing)}
 
+    def _offer(self, tenant_id: str, offer_id: str) -> Offer:
+        offer = self.offers.get(offer_id)
+        if offer is None or offer.tenant_id != tenant_id:
+            raise ValueError("unknown offer")
+        return offer
+
     def update_offer(self, tenant_id: str, offer_id: str, status: str) -> Offer:
         """Accepting an offer closes every other live bid on the same file."""
-        if status not in {"open", "countered", "accepted", "rejected", "withdrawn"}:
+        if status not in ("open", "countered", "accepted", "rejected", "withdrawn"):
             raise ValueError("status must be open, countered, accepted, rejected or withdrawn")
-        try:
-            offer = self.offers[offer_id]
-        except KeyError as error:
-            raise ValueError("unknown offer") from error
-        if offer.tenant_id != tenant_id:
-            raise ValueError("cross-tenant access denied")
+        offer = self._offer(tenant_id, offer_id)
+        deal = self.deals.get(offer.id)
+        if offer.status == "accepted" and status != "accepted" and (not deal or deal["status"] != "fallen_through"):
+            raise ValueError("finish the closing checklist before changing an accepted offer")
+        if status == "accepted":
+            if deal and deal["status"] == "fallen_through" and offer.status != "accepted":
+                raise ValueError("record a new offer after a deal falls through")
+            if any(other.tenant_id == tenant_id and other.listing_id == offer.listing_id
+                   and other.id != offer.id and other.status == "accepted"
+                   and self.deals.get(other.id, {}).get("status") != "fallen_through"
+                   for other in self.offers.values()):
+                raise ValueError("listing already has an accepted offer")
+            self.ensure_deal(offer, offer.updated_at if offer.status == "accepted" else None)
         now = datetime.now(timezone.utc)
         offer.status = status
         offer.updated_at = now
@@ -434,9 +478,14 @@ class HoshyarService:
             id=new_id("message"), tenant_id=tenant_id, lead_id=lead.id, channel=channel,
             direction=direction, body=body, sent_at=sent_at, agent_id=agent_id,
         )
+        older = any(existing.sent_at > sent_at for existing in lead.messages)
         lead.messages.append(message)
+        if older or any(deal["lead_id"] == lead.id and deal["status"] == "closed" for deal in self.deals.values()):
+            return lead
         if direction == "inbound":
-            lead.intent = merge_intent(lead.intent, extract_intent(body))
+            candidate, question = intake_preview(lead.intent, body)
+            if question is None:
+                lead.intent = candidate
             lead.state = "unanswered"
         else:
             lead.assigned_agent_id = agent_id or lead.assigned_agent_id

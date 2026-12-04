@@ -78,7 +78,8 @@ async function api(method, path, body) {
 }
 
 async function loadWorkspace() {
-  const data = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/workspace`);
+  const [data, workflows] = await Promise.all([api('GET', `${officePath()}/workspace`), api('GET', `${officePath()}/workflows`)]);
+  data.workflows = workflows;
   state.data = data;
   $('#office-name').textContent = data.tenant.name;
   $('#connection-panel').hidden = true;
@@ -104,6 +105,7 @@ function empty(message) {
 
 function render() {
   renderFollowups();
+  renderPlaybook();
   renderReminders();
   renderStats();
   renderRisks();
@@ -351,7 +353,7 @@ function renderDetail(lead) {
         ...(viewer ? { agent_id: viewer.id } : {}),
       });
       await loadWorkspace();
-      setStatus('پاسخ در دفتر ثبت شد و مشتری از صف پیگیری خارج شد.');
+      setStatus('پاسخ در دفتر ثبت شد؛ اقدام بعدی در برنامهٔ پیگیری دیده می‌شود.');
     } catch (error) {
       setStatus(`پاسخ ثبت نشد: ${error.message}`, true);
     } finally {
@@ -394,6 +396,7 @@ function renderDetail(lead) {
     }
   });
   detail.append(visitForm);
+  renderLeadWorkflows(lead, detail);
 
   if (!state.data.viewer || state.data.viewer.role === 'manager') {
     const suggestBox = element('section', 'draft-box');
@@ -1380,3 +1383,232 @@ $('#offer-form').addEventListener('submit', async (event) => {
     submit.disabled = false;
   }
 });
+
+
+function officePath() {
+  return `/v1/tenants/${encodeURIComponent(state.tenant)}`;
+}
+
+function workflowButton(label, action) {
+  const button = element('button', 'outline-button', label);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await action(); }
+    catch (error) { setStatus(error.message, true); }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+
+function workflowDate(value) {
+  return new Date(value).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran', dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function renderPlaybook() {
+  const container = $('#playbook-list');
+  container.replaceChildren();
+  const rows = state.data.workflows.playbook;
+  const signals = new Map();
+  for (const shortlist of state.data.workflows.shortlists) {
+    if (!shortlist.revoked && Date.parse(shortlist.expires_at) > Date.now()
+        && Object.values(shortlist.feedback).includes('viewing_requested')) signals.set(shortlist.lead_id, 'درخواست بازدید از فهرست');
+  }
+  for (const viewing of state.data.workflows.viewings) {
+    if (viewing.requested_at && Date.parse(viewing.starts_at) > Date.now()) signals.set(viewing.lead_id, 'درخواست تغییر زمان بازدید');
+  }
+  if (!rows.length && !signals.size) container.append(empty('اقدام فعالی برای پیگیری نیست.'));
+  for (const [leadId, signal] of signals) {
+    const lead = state.data.leads.find((entry) => entry.id === leadId);
+    if (!lead) continue;
+    const row = element('div', 'lead-row');
+    row.append(element('strong', '', lead.name || lead.contact), element('span', 'tag', signal),
+      workflowButton('باز کردن مکالمه', () => { showView('inbox'); renderDetail(lead); }));
+    container.append(row);
+  }
+  for (const row of rows) {
+    const item = element('div', 'lead-row');
+    const lead = state.data.leads.find((entry) => entry.id === row.lead_id);
+    item.append(element('strong', '', row.lead_name),
+      element('span', 'tag', row.action === 'respond' ? 'پاسخ به مشتری' : 'پیگیری پس از پاسخ'),
+      element('span', 'tag', `${row.owner_name || 'صف مدیر'} · ${workflowDate(row.due_at)}`));
+    if (row.escalated) item.append(element('span', 'tag', row.overdue ? 'مهلت گذشته' : 'در صف مدیر'));
+    if (lead) item.append(workflowButton('باز کردن مکالمه', () => {
+      showView('inbox');
+      renderDetail(lead);
+    }));
+    if (row.action === 'check_in') item.append(workflowButton('پیگیری انجام شد', async () => {
+      await api('POST', `${officePath()}/leads/${row.lead_id}/check-in`, { message_id: row.message_id });
+      await loadWorkspace();
+    }));
+    container.append(item);
+  }
+}
+
+function renderLeadWorkflows(lead, detail) {
+  const data = state.data.workflows;
+  const leadPath = `${officePath()}/leads/${encodeURIComponent(lead.id)}`;
+  const reload = async () => {
+    await loadWorkspace();
+    const current = state.data.leads.find((entry) => entry.id === lead.id);
+    if (current) renderDetail(current);
+  };
+  if (lead.messages.some((message) => message.direction === 'inbound')) {
+    const intake = element('section', 'draft-box');
+    const result = element('div');
+    intake.append(element('h3', '', 'بازبینی نیاز مشتری'), workflowButton('خواندن برداشت هوشیار', async () => {
+      const preview = await api('GET', `${leadPath}/intake`);
+      result.replaceChildren();
+      if (preview.question) result.append(element('p', 'intent', preview.question));
+      if (preview.reviewed) result.append(element('p', '', 'این پیام قبلاً بازبینی شده است.'));
+      const form = element('div', 'workspace-form');
+      const purpose = element('select');
+      const fields = {};
+      for (const [value, label] of [['', 'نوع معامله'], ['rent', 'اجاره'], ['buy', 'خرید'], ['sell', 'فروش']]) {
+        purpose.append(new Option(label, value));
+      }
+      purpose.value = preview.proposed.purpose || '';
+      const purposeLabel = element('label', '', 'نوع معامله');
+      purposeLabel.append(purpose);
+      form.append(purposeLabel);
+      for (const [key, label] of [['neighborhood', 'محله'], ['price', 'قیمت (تومان)'], ['deposit', 'ودیعه (تومان)'], ['rent', 'اجاره (تومان)']]) {
+        const field = element('input');
+        field.value = preview.proposed[key] ?? '';
+        if (key !== 'neighborhood') field.inputMode = 'numeric';
+        const fieldLabel = element('label', '', label);
+        fieldLabel.append(field);
+        form.append(fieldLabel);
+        fields[key] = field;
+      }
+      const toggle = () => {
+        fields.price.parentElement.hidden = purpose.value === 'rent';
+        fields.deposit.parentElement.hidden = fields.rent.parentElement.hidden = purpose.value !== 'rent';
+      };
+      purpose.addEventListener('change', toggle);
+      toggle();
+      form.append(workflowButton('تأیید و اعمال در تطبیق', async () => {
+        const values = { message_id: preview.message_id, purpose: purpose.value, neighborhood: fields.neighborhood.value };
+        for (const key of (purpose.value === 'rent' ? ['deposit', 'rent'] : ['price'])) {
+          const raw = fields[key].value.trim();
+          const value = /^[0۰٠]+$/.test(raw) ? 0 : raw ? parseAmount(raw) : null;
+          if (raw && !Number.isSafeInteger(value)) throw new Error('مبلغ را به تومان و به‌صورت عدد صحیح وارد کنید.');
+          values[key] = value;
+        }
+        await api('PATCH', `${leadPath}/intake`, values);
+        await reload();
+      }));
+      result.append(form);
+    }), result);
+    detail.append(intake);
+  }
+
+  const share = element('section', 'draft-box');
+  const picker = element('select');
+  picker.multiple = true;
+  picker.size = 4;
+  for (const listing of state.data.listings.filter((item) => item.market_status === 'active')) {
+    picker.append(new Option(`${listing.title} — ${listing.neighborhood}`, listing.id));
+  }
+  const label = element('label', '', 'فایل‌های فعال برای اشتراک (تا ۱۲ مورد)');
+  label.append(picker);
+  const output = element('div');
+  const history = element('div');
+  const feedback = { interested: 'علاقه‌مند', not_interested: 'علاقه ندارد', viewing_requested: 'درخواست بازدید' };
+  function showShortlist(row) {
+    const item = element('div', 'lead-row');
+    item.append(element('strong', '', `فهرست ${number(row.listing_ids.length)} فایل`),
+      element('span', 'tag', row.revoked ? 'لغوشده' : `انقضا: ${workflowDate(row.expires_at)}`));
+    for (const [id, value] of Object.entries(row.feedback)) {
+      const listing = state.data.listings.find((entry) => entry.id === id);
+      item.append(element('span', 'tag', `${listing?.title || 'فایل'}: ${feedback[value]}`));
+    }
+    if (!row.revoked) item.append(workflowButton('لغو دسترسی', async () => {
+      await api('DELETE', `${leadPath}/shortlists`, { shortlist_id: row.id });
+      await reload();
+    }));
+    history.append(item);
+  }
+  share.append(element('h3', '', 'فهرست خصوصی مشتری'), label,
+    workflowButton('ساخت پیوند هفت‌روزه', async () => {
+      const listing_ids = Array.from(picker.selectedOptions, (option) => option.value);
+      if (!listing_ids.length || listing_ids.length > 12) throw new Error('۱ تا ۱۲ فایل انتخاب کنید.');
+      const { token, shortlist } = await api('POST', `${leadPath}/shortlists`, { listing_ids });
+      const link = element('input');
+      link.readOnly = true;
+      link.value = new URL(`/shortlist#${token}`, location.origin).href;
+      link.setAttribute('aria-label', 'پیوند خصوصی مشتری');
+      output.replaceChildren(element('p', '', 'پیوند را فقط با مشتری موردنظر به اشتراک بگذارید؛ هر دارندهٔ پیوند دسترسی دارد.'), link);
+      link.select();
+      showShortlist(shortlist);
+    }), output, history);
+  for (const row of data.shortlists.filter((entry) => entry.lead_id === lead.id)) showShortlist(row);
+  detail.append(share);
+
+  const viewingLabels = { scheduled: 'برنامه‌ریزی‌شده', proposed: 'پیشنهادی', confirmed: 'تأییدشده',
+    rescheduled: 'زمان جدید پیشنهادی', done: 'انجام‌شده', cancelled: 'لغوشده', no_show: 'عدم حضور' };
+  const visitList = element('section', 'draft-box');
+  visitList.append(element('h3', '', 'وضعیت بازدیدهای مشتری'));
+  for (const viewing of data.viewings.filter((entry) => entry.lead_id === lead.id)) {
+    const row = element('div', 'lead-row');
+    const listing = state.data.listings.find((entry) => entry.id === viewing.listing_id);
+    row.append(element('strong', '', listing?.title || 'بازدید'),
+      element('span', 'tag', `${workflowDate(viewing.starts_at)} · ${viewingLabels[viewing.status]}`));
+    if (viewing.requested_at) row.append(element('span', 'tag', 'مشتری درخواست تغییر زمان داده است'));
+    if (['scheduled', 'proposed', 'rescheduled', 'confirmed'].includes(viewing.status)) {
+      const visitPath = `${officePath()}/viewings/${viewing.id}`;
+      for (const status of ['confirmed', 'done', 'cancelled', 'no_show'].filter((value) => value !== viewing.status)) {
+        row.append(workflowButton(viewingLabels[status], async () => {
+          await api('PATCH', visitPath, { status });
+          await reload();
+        }));
+      }
+      const time = element('input');
+      time.type = 'datetime-local';
+      time.setAttribute('aria-label', 'زمان جدید بازدید');
+      row.append(time, workflowButton('ثبت زمان جدید', async () => {
+        if (!time.value) throw new Error('زمان جدید را وارد کنید.');
+        await api('PATCH', visitPath, { status: 'rescheduled', starts_at: new Date(time.value).toISOString() });
+        await reload();
+      }));
+    }
+    visitList.append(row);
+  }
+  detail.append(visitList);
+
+  for (const deal of data.deals.filter((entry) => entry.lead_id === lead.id)) {
+    const box = element('section', 'draft-box');
+    const path = `${officePath()}/offers/${deal.offer_id}/deal`;
+    const advance = async (payload) => { await api('PATCH', path, payload); await reload(); };
+    const offer = state.data.offers.find((entry) => entry.id === deal.offer_id);
+    const listing = state.data.listings.find((entry) => entry.id === offer?.listing_id);
+    const label = { open: 'در حال انجام', closed: 'بسته‌شده', fallen_through: 'ناموفق' };
+    box.append(element('h3', '', `چک‌لیست معامله${listing ? `: ${listing.title}` : ''} — ${label[deal.status]}`));
+    for (const step of deal.steps) {
+      const row = element('div', 'lead-row');
+      const owner = state.data.agents.find((entry) => entry.id === step.owner_id);
+      row.append(element('strong', '', step.label), element('span', 'tag', `${owner?.name || 'صف مدیر'} · ${workflowDate(step.due_at)}`));
+      if (step.completed_at) row.append(element('span', 'tag', 'انجام شد'));
+      else if (deal.status === 'open') {
+        const ownerSelect = element('select');
+        ownerSelect.setAttribute('aria-label', 'مسئول اقدام');
+        ownerSelect.append(new Option('انتخاب مسئول', ''));
+        for (const agent of state.data.agents) ownerSelect.append(new Option(agent.name, agent.id));
+        ownerSelect.value = step.owner_id || '';
+        const due = element('input');
+        due.type = 'datetime-local';
+        due.setAttribute('aria-label', 'مهلت جدید');
+        row.append(workflowButton('انجام شد', () => advance({ action: 'complete_step', step_id: step.id })),
+          ownerSelect, due, workflowButton('ذخیره مسئول و مهلت', () => advance({ action: 'plan_step', step_id: step.id,
+            owner_id: ownerSelect.value, due_at: due.value ? new Date(due.value).toISOString() : step.due_at })));
+      }
+      box.append(row);
+    }
+    if (deal.status === 'open') {
+      if (deal.steps.every((step) => step.completed_at)) box.append(workflowButton('بستن معامله', () => advance({ action: 'closed' })));
+      box.append(workflowButton('ثبت معاملهٔ ناموفق', () => {
+        if (window.confirm('این معامله ناموفق ثبت شود؟')) return advance({ action: 'fallen_through' });
+      }));
+    }
+    detail.append(box);
+  }
+}

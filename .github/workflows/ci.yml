@@ -37,7 +37,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Check the frontend for syntax errors
-        run: node --check frontend/app.js
+        run: node --check frontend/app.js && node --check frontend/shortlist.js
 
       - name: Check for trailing whitespace and conflict markers
         run: |

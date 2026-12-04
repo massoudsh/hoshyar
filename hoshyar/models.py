@@ -62,6 +62,8 @@ class Lead:
     created_at: datetime
     intent: Intent = field(default_factory=Intent)
     messages: list[Message] = field(default_factory=list)
+    reviewed_intake_id: str | None = None
+    completed_followup_id: str | None = None
 
 
 MarketStatus = Literal["pre_market", "active"]
@@ -138,7 +140,7 @@ class SavedSearch:
     created_at: datetime | None = None
 
 
-ViewingStatus = Literal["scheduled", "done", "cancelled"]
+ViewingStatus = Literal["scheduled", "proposed", "confirmed", "rescheduled", "done", "cancelled", "no_show"]
 
 
 @dataclass
@@ -151,6 +153,9 @@ class Viewing:
     agent_id: str | None = None
     status: ViewingStatus = "scheduled"
     note: str | None = None
+    duration_minutes: int = 30
+    revision: int = 1
+    requested_at: datetime | None = None
 
 
 def new_id(prefix: str) -> str:
