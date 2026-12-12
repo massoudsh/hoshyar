@@ -77,3 +77,15 @@ Not in scope for the prototype: TLS termination, WAF, audit trail, data retentio
 - No LLM in the loop: intent extraction is rules, measured by `outputs/evals/intent-golden.json`.
 - No background workers: follow-up buckets and staleness are computed on read.
 - No OpenTelemetry exporter: structured JSON logs are emitted, but no trace backend is wired.
+
+
+## Dashboard analytics
+
+`hoshyar/analytics.py` aggregates one office's records for a 1–365 day window: a daily
+series of new leads, inbound messages and replies; channel mix; deal-purpose mix;
+active inventory by deal type with pre-market and stale counts; neighbourhood price per
+metre and average rent; a five-stage funnel (inquiry → replied → viewing → offer →
+closed); and the distribution of first-response times. It is read-only and derived at
+request time from the same in-memory snapshot the API already loads, so there is no
+second source of truth. The browser draws these as inline SVG via `frontend/charts.js`;
+no chart library or external script is loaded.

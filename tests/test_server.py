@@ -38,7 +38,7 @@ class HttpServerTests(unittest.TestCase):
             self.assertEqual(json.loads(response.read()), {"status": "ok"})
 
     def test_frontend_assets_are_served(self) -> None:
-        for path, content_type in (("/", "text/html"), ("/styles.css", "text/css"), ("/app.js", "text/javascript")):
+        for path, content_type in (("/", "text/html"), ("/styles.css", "text/css"), ("/app.js", "text/javascript"), ("/charts.js", "text/javascript")):
             status, headers, body = self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertIn(content_type, headers["Content-Type"])

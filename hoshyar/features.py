@@ -180,27 +180,43 @@ def commission(deal_type: str, price: int | None = None, deposit: int | None = N
 
 def suspicious_prices(listings, tenant_id: str, discount: float = SUSPICIOUS_DISCOUNT,
                       minimum_peers: int = 2) -> list[dict]:
-    """فایلs priced far under their peers: a typo, a stale price, or bait for callers."""
+    """فایلs priced far under their peers: a typo, a stale price, or bait for callers.
+
+    Files with an area are compared on price per square metre, because a 55 m flat is
+    naturally cheaper than a 165 m one in the same neighbourhood. Files without an
+    area are only compared with other area-less files, on total price.
+    """
     scoped = [listing for listing in listings if listing.tenant_id == tenant_id]
+
+    def measure(listing) -> float | None:
+        if listing.price and listing.area:
+            return listing.price / listing.area
+        return float(listing.price) if listing.price else None
+
     findings = []
     for listing in scoped:
+        sized = bool(listing.price and listing.area)
         peers = [
-            other.price for other in scoped
+            value for other in scoped
             if other.id != listing.id and other.neighborhood == listing.neighborhood
-            and other.deal_type == listing.deal_type and (other.price or 0) > 0
+            and other.deal_type == listing.deal_type
+            and bool(other.area) == sized
+            and (value := measure(other)) is not None
         ]
         # یک آگهی whose sale price is lower than its own deposit is almost never real.
         if listing.price and listing.deposit and listing.price < listing.deposit:
             findings.append({"listing": listing, "reason": "sale price below its own deposit",
                              "market_average": int(mean(peers)) if peers else None})
             continue
-        if len(peers) < minimum_peers or not listing.price:
+        own = measure(listing)
+        if len(peers) < minimum_peers or own is None:
             continue
         average = mean(peers)
-        if listing.price < average * discount:
+        if own < average * discount:
             findings.append({
                 "listing": listing, "reason": "price far below neighbourhood peers",
-                "market_average": int(average), "discount_percent": round((1 - listing.price / average) * 100, 1),
+                "market_average": int(average), "discount_percent": round((1 - own / average) * 100, 1),
+                "per_meter": sized,
             })
     return findings
 

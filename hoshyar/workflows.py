@@ -37,6 +37,9 @@ class BrokerageWorkflows:
             if latest is None:
                 continue
             message = latest[1]
+            # Anything older than the cold threshold belongs in the cold list, not the work queue.
+            if now - message.sent_at > timedelta(days=14):
+                continue
             reply = message.direction == "inbound"
             if not reply and (not any(item.direction == "inbound" for item in lead.messages)
                               or lead.completed_followup_id == message.id):

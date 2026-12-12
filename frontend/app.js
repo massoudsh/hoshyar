@@ -1,15 +1,17 @@
 'use strict';
 
 const views = {
-  followups: 'پیگیری‌ها',
   overview: 'نمای کلی',
-  inbox: 'صندوق مکالمات',
-  listings: 'فایل‌ها و تطبیق',
-  team: 'عملکرد مشاوران',
-  reports: 'گزارش پایلوت',
+  followups: 'پیگیری‌ها',
+  inbox: 'مکالمات',
+  listings: 'فایل‌ها',
+  market: 'بازار و قیمت',
+  team: 'مشاوران',
+  reports: 'گزارش',
 };
 
-const state = { tenant: '', key: '', token: '', data: null, demo: false, demoAvailable: false };
+const state = { tenant: '', key: '', token: '', data: null, demo: false, demoAvailable: false,
+  analytics: null, days: 30 };
 
 const $ = (selector) => document.querySelector(selector);
 const statusBox = $('#status');
@@ -78,14 +80,20 @@ async function api(method, path, body) {
 }
 
 async function loadWorkspace() {
-  const [data, workflows] = await Promise.all([api('GET', `${officePath()}/workspace`), api('GET', `${officePath()}/workflows`)]);
+  const [data, workflows, analytics] = await Promise.all([
+    api('GET', `${officePath()}/workspace`),
+    api('GET', `${officePath()}/workflows`),
+    api('GET', `${officePath()}/analytics?days=${state.days}`),
+  ]);
   data.workflows = workflows;
+  state.analytics = analytics;
   state.data = data;
   $('#office-name').textContent = data.tenant.name;
   $('#connection-panel').hidden = true;
   $('#workspace').hidden = false;
   $('#refresh').disabled = false;
   $('#disconnect').hidden = false;
+  $('#range-control').hidden = false;
   const viewer = data.viewer;
   const isManager = !viewer || viewer.role === 'manager';
   $('#viewer-badge').textContent = state.demo
@@ -95,6 +103,7 @@ async function loadWorkspace() {
       : `نمای مشاور: ${viewer.name} — فقط مشتریان خودتان`;
   document.querySelectorAll('.nav-item[data-view="team"]').forEach((item) => { item.hidden = !isManager; });
   document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel, #pre-market-panel, #search-listings-panel').forEach((node) => { node.hidden = !isManager; });
+  $('#office-meta').textContent = `${number(data.leads.length)} مشتری · ${number(data.listings.length)} فایل`;
   if (!isManager && !views[currentView()]) showView('followups');
   setStatus(state.demo
     ? 'دفتر نمایشی باز شد؛ همهٔ داده‌ها نمونه و ساختگی است.'
@@ -128,6 +137,65 @@ function render() {
   renderReport();
   renderSourceHealth();
   renderNeighborhoodInsights();
+  renderStale();
+  renderCharts();
+  renderBadges();
+}
+
+const CHANNEL_LABELS = { divar: 'دیوار', sheypoor: 'شیپور', telegram: 'تلگرام', whatsapp: 'واتساپ',
+  instagram: 'اینستاگرام', sms: 'پیامک', manual: 'دستی' };
+const STAGE_LABELS = { inquiry: 'تماس تازه', replied: 'پاسخ داده شد', viewing: 'بازدید',
+  offer: 'پیشنهاد', closed: 'معاملهٔ بسته' };
+const PURPOSE_LABELS = { buy: 'خرید', rent: 'رهن و اجاره', sell: 'فروش', unknown: 'نامشخص' };
+
+function shortDate(value) {
+  const date = new Date(`${value}T00:00:00Z`);
+  return new Intl.DateTimeFormat('fa-IR', { month: 'numeric', day: 'numeric' }).format(date);
+}
+
+function renderCharts() {
+  const analytics = state.analytics;
+  if (!analytics || typeof Charts === 'undefined') return;
+  const labels = analytics.series.map((point) => shortDate(point.date));
+  Charts.lineChart($('#chart-activity'), {
+    labels,
+    series: [
+      { name: 'پیام ورودی', color: '#0d7d76', values: analytics.series.map((point) => point.inbound) },
+      { name: 'پاسخ ثبت‌شده', color: '#c95048', values: analytics.series.map((point) => point.replies) },
+    ],
+    format: (value) => number(Math.round(value)),
+    summary: `پیام ورودی و پاسخ در ${analytics.days} روز گذشته`,
+  });
+  Charts.donutChart($('#chart-channels'), {
+    items: analytics.channels.map((row, index) => ({
+      label: CHANNEL_LABELS[row.channel] || row.channel, value: row.leads, color: Charts.colors[index % Charts.colors.length],
+    })),
+    centerValue: number(analytics.totals.leads), centerLabel: 'مشتری',
+    summary: 'سهم هر کانال از مشتریان تازه',
+  });
+  Charts.funnelChart($('#chart-funnel'), {
+    stages: analytics.funnel.map((stage) => ({ label: STAGE_LABELS[stage.stage] || stage.stage, value: stage.count })),
+    summary: 'قیف از تماس تازه تا معاملهٔ بسته‌شده',
+  });
+  Charts.barChart($('#chart-response'), {
+    items: analytics.response.buckets.map((bucket) => ({ label: bucket.label, value: bucket.count })),
+    summary: 'توزیع سرعت پاسخ مشاوران',
+  });
+}
+
+function renderBadges() {
+  const analytics = state.analytics;
+  const counts = {
+    overview: state.data.dashboard.at_risk_leads.length,
+    followups: state.data.workflows.playbook.length,
+    inbox: state.data.leads.length,
+    listings: state.data.listings.length,
+    market: analytics ? analytics.inventory.stale : 0,
+  };
+  for (const [view, count] of Object.entries(counts)) {
+    const badge = document.querySelector(`#nav-count-${view}`);
+    if (badge) badge.textContent = count ? number(count) : '';
+  }
 }
 
 function renderReminders() {
@@ -147,22 +215,33 @@ function renderReminders() {
 
 function renderStats() {
   const { dashboard, measurement, leads } = state.data;
+  const analytics = state.analytics;
   const container = $('#stats');
   container.replaceChildren();
+  const unansweredShare = analytics && analytics.response.answered + analytics.response.unanswered
+    ? analytics.response.unanswered / (analytics.response.answered + analytics.response.unanswered) : null;
   const cards = [
-    ['مشتری فعال', number(dashboard.active_lead_count)],
-    ['در انتظار پاسخ بیش از ۲۴ ساعت', number(dashboard.at_risk_leads.length)],
-    ['بدون مشاور', number(dashboard.unassigned_leads.length)],
-    ['میانگین زمان پاسخ', measurement.current.response_hours === null ? 'داده‌ای نیست' : number(measurement.current.response_hours, ' ساعت')],
-    ['نرخ تبدیل', leads.length ? percent(measurement.current.conversion_rate) : 'داده‌ای نیست'],
-    ['فایل تازه‌نشده', number(dashboard.stale_listing_count)],
-    ['بازدید پیش‌رو', number(dashboard.upcoming_viewings)],
-    ['پیشنهاد زنده', number(dashboard.open_offer_count)],
-    ['فایل زیرمینی', number(dashboard.pre_market_count)],
+    ['مشتری تازه در بازه', analytics ? number(analytics.totals.leads) : '—',
+      analytics ? `${number(analytics.totals.converted_leads)} تبدیل‌شده` : ''],
+    ['میانهٔ زمان پاسخ', analytics && analytics.response.median_hours !== null ? number(analytics.response.median_hours, ' ساعت') : 'داده‌ای نیست',
+      unansweredShare === null ? '' : `${percent(unansweredShare)} بی‌پاسخ`],
+    ['در انتظار پاسخ بیش از ۲۴ ساعت', number(dashboard.at_risk_leads.length), `${number(dashboard.unassigned_leads.length)} بدون مشاور`],
+    ['فایل فعال', analytics ? number(analytics.inventory.sale + analytics.inventory.rent) : number(state.data.listings.length),
+      analytics ? `${number(analytics.inventory.pre_market)} زیرمینی · ${number(analytics.inventory.stale)} قدیمی` : ''],
+    ['پیشنهاد زنده', analytics ? number(analytics.totals.open_offers) : number(dashboard.open_offer_count),
+      analytics ? `${number(analytics.totals.accepted_offers)} قبول‌شده` : ''],
+    ['معاملهٔ در جریان', analytics ? number(analytics.totals.open_deals) : '—',
+      analytics ? `${number(analytics.totals.closed_deals)} بسته‌شده` : ''],
+    ['نرخ تبدیل', leads.length ? percent(measurement.current.conversion_rate) : 'داده‌ای نیست',
+      measurement.baseline ? `خط پایه ${percent(measurement.baseline.conversion_rate)}` : 'خط پایه ثبت نشده'],
+    ['بازدید پیش‌رو', number(dashboard.upcoming_viewings), `${number(dashboard.stale_listing_count)} فایل تازه‌نشده`],
   ];
-  for (const [label, value] of cards) {
+  const series = analytics ? analytics.series : [];
+  for (const [label, value, note] of cards) {
     const card = element('article', 'stat-card');
     card.append(element('p', '', label), element('strong', '', value));
+    if (note) card.append(element('span', 'stat-note', note));
+    if (series.length) Charts.sparkline(card, series.map((point) => point.leads), '#0d7d76');
     container.append(card);
   }
 }
@@ -679,6 +758,12 @@ async function loadTrend(neighborhood) {
     const trend = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/market-trend?${query}`);
     container.replaceChildren();
     if (!trend.points.length) return container.append(empty('برای این محله قیمتی از فایل‌های فروش ثبت نشده است.'));
+    Charts.lineChart(container, {
+      labels: trend.points.map((point) => shortMonth(point.month)),
+      series: [{ name: 'میانگین قیمت فروش', color: '#0d7d76', values: trend.points.map((point) => point.average) }],
+      format: (value) => `${number(Math.round(value / 1_000_000))} م`,
+      summary: 'روند ماهانهٔ میانگین قیمت فروش',
+    });
     for (const point of trend.points) {
       const row = element('div', 'lead-row');
       row.append(element('strong', '', point.month));
@@ -692,6 +777,11 @@ async function loadTrend(neighborhood) {
   } catch (error) {
     container.replaceChildren(empty(`روند خوانده نشد: ${error.message}`));
   }
+}
+
+function shortMonth(value) {
+  const date = new Date(`${value}-01T00:00:00Z`);
+  return new Intl.DateTimeFormat('fa-IR', { month: 'long' }).format(date);
 }
 
 function renderTrend() {
@@ -726,9 +816,14 @@ async function renderSourceHealth() {
   try {
     const { channels } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/source-health`);
     if (!channels.length) return container.append(empty('هنوز پیامی از کانال‌ها نرسیده است.'));
+    Charts.barChart($('#chart-sources'), {
+      items: channels.map((row) => ({ label: CHANNEL_LABELS[row.channel] || row.channel, value: row.leads })),
+      format: (value) => `${number(value)} مشتری`,
+      summary: 'تعداد مشتری هر کانال',
+    });
     for (const row of channels) {
       const line = element('div', 'lead-row');
-      line.append(element('strong', '', row.channel));
+      line.append(element('strong', '', CHANNEL_LABELS[row.channel] || row.channel));
       line.append(element('span', 'tag', `${number(row.leads)} مشتری`));
       line.append(element('span', 'tag', `${percent(row.unanswered_rate)} بی‌پاسخ`));
       line.append(element('span', 'tag', `تبدیل ${percent(row.conversion_rate)}`));
@@ -777,6 +872,16 @@ async function renderPerformance() {
     container.append(element('p', '', office.replies
       ? `مجموع دفتر: ${number(office.response_hours, ' ساعت')} میانگین پاسخ در ${number(office.replies)} پاسخ`
       : 'در این بازه پاسخی ثبت نشده است.'));
+    const measured = report.agents.filter((row) => row.response_hours !== null);
+    if (measured.length) {
+      Charts.barChart($('#chart-performance'), {
+        items: measured.map((row) => ({ label: row.agent.name, value: row.response_hours })),
+        format: (value) => number(value, ' ساعت'),
+        summary: 'میانگین زمان پاسخ هر مشاور',
+      });
+    } else {
+      $('#chart-performance').replaceChildren();
+    }
     if (!report.agents.length) return container.append(empty('مشاوری ثبت نشده است.'));
     for (const row of report.agents) {
       const line = element('div', 'lead-row');
@@ -978,6 +1083,19 @@ $('#performance-form').addEventListener('submit', (event) => {
   renderPerformance();
 });
 
+$('#range-select').addEventListener('change', async (event) => {
+  state.days = Number(event.currentTarget.value) || 30;
+  try {
+    state.analytics = await api('GET', `${officePath()}/analytics?days=${state.days}`);
+    renderStats();
+    renderCharts();
+    renderBadges();
+    setStatus(`نمودارها برای ${number(state.days)} روز گذشته به‌روز شد.`);
+  } catch (error) {
+    setStatus(`بازهٔ گزارش خوانده نشد: ${error.message}`, true);
+  }
+});
+
 $('#refresh').addEventListener('click', async () => {
   try {
     await loadWorkspace();
@@ -999,6 +1117,7 @@ $('#disconnect').addEventListener('click', async () => {
   state.key = '';
   state.token = '';
   state.data = null;
+  state.analytics = null;
   state.demo = false;
   $('#demo-enter').hidden = !state.demoAvailable;
   fillOfficeId(tenant);
@@ -1015,6 +1134,8 @@ $('#disconnect').addEventListener('click', async () => {
   $('#connection-panel').hidden = false;
   $('#refresh').disabled = true;
   $('#disconnect').hidden = true;
+  $('#range-control').hidden = true;
+  $('#office-meta').textContent = '';
   $('#office-name').textContent = 'دفتر متصل نشده';
   setStatus('اتصال قطع شد.');
 });
@@ -1304,6 +1425,14 @@ async function renderNeighborhoodInsights() {
   try {
     const { neighborhoods } = await api('GET', `/v1/tenants/${encodeURIComponent(state.tenant)}/neighborhood-insights`);
     if (!neighborhoods.length) return container.append(empty('برای مقایسه، دست‌کم یک فایل لازم است.'));
+    const priced = neighborhoods.filter((row) => row.average_price_per_meter);
+    if (priced.length) {
+      Charts.barChart(container, {
+        items: priced.map((row) => ({ label: row.neighborhood, value: row.average_price_per_meter })),
+        format: (value) => `${number(Math.round(value / 1_000_000))} م/متر`,
+        summary: 'میانگین قیمت هر متر مربع در محله‌ها',
+      });
+    }
     for (const row of neighborhoods) {
       const line = element('div', 'lead-row');
       line.append(element('strong', '', row.neighborhood));

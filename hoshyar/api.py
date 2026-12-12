@@ -278,6 +278,12 @@ class HoshyarApi:
                 ))
             if method == "GET" and parts[3:] == ["suspicious-listings"]:
                 return 200, {"suspicious": self._json(service.suspicious_listings(tenant_id))}
+            if method == "GET" and parts[3:] == ["analytics"]:
+                query = self._query(path)
+                days = query.get("days", "30")
+                if not days.isdigit():
+                    raise ValueError("days must be a whole number")
+                return 200, self._json(service.analytics(tenant_id, days=int(days)))
             if method == "GET" and parts[3:] == ["source-health"]:
                 return 200, self._json(service.source_health(tenant_id))
             if method == "GET" and parts[3:] == ["review-queue"]:

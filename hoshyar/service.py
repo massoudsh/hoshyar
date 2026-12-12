@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 
+from . import analytics as analytics_module
 from . import features
 from .intent import intake_preview
 from .models import Agent, Lead, Listing, Message, Offer, PreMarketShare, SavedSearch, Tenant, Viewing, new_id
@@ -413,6 +414,11 @@ class HoshyarService(BrokerageWorkflows):
             "open_count": len(live),
             "best_offer": best,
         }
+
+    def analytics(self, tenant_id: str, days: int = 30) -> dict:
+        """Aggregated series for the dashboard charts; see hoshyar/analytics.py."""
+        self._tenant(tenant_id)
+        return analytics_module.analytics(self, tenant_id, days=days)
 
     def source_health(self, tenant_id: str) -> dict:
         self._tenant(tenant_id)

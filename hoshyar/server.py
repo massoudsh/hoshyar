@@ -24,6 +24,7 @@ def create_server(database_path: str | Path, bootstrap_key: str, host: str = "12
             assets = {"/": ("index.html", "text/html; charset=utf-8"),
                       "/styles.css": ("styles.css", "text/css; charset=utf-8"),
                       "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                      "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
                       "/shortlist": ("shortlist.html", "text/html; charset=utf-8"),
                       "/shortlist.js": ("shortlist.js", "text/javascript; charset=utf-8")}
             if self.path in assets:

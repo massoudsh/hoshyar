@@ -71,7 +71,7 @@ CI builds the image on every push, starts it, and checks the health endpoint, th
 
 ### Demo data
 
-Set `HOSHYAR_DEMO_DATA=1` on an empty database to load a fictional office (`املاک آفتاب`) with eight files, six leads, saved searches, a confirmed viewing, a private client shortlist, a pre-market file and one accepted offer whose checklist is open. Seeding never runs on a database that already holds an office, so a restart does not duplicate or overwrite anything.
+Set `HOSHYAR_DEMO_DATA=1` on an empty database to load a fictional office (`املاک آفتاب`) with three months of activity: 56 files across 12 neighbourhoods (including three pre-market files, one stale file and one bait-priced file), about 190 inquiries from seven channels with replies of varied speed, saved searches, 16 viewings, nine offers, one closed deal and one still in progress, and four private client shortlists with feedback. Seeding uses a fixed random seed, so the numbers are stable, and it never runs on a database that already holds an office, so a restart does not duplicate or overwrite anything.
 
 ```sh
 HOSHYAR_DEMO_DATA=1 docker compose up -d --build
@@ -81,6 +81,22 @@ docker compose logs hoshyar | head -5   # office id, manager key, member passwor
 In demo mode the page opens the demo office directly — there is no sign-in step, and the credentials above are only needed for API calls. The open access is limited to the office the seeder created, recorded in the database; a database holding any other office returns 404 from `/v1/demo-session`, and turning `HOSHYAR_DEMO_DATA` off restores normal sign-in. Do not enable demo mode on a database with real office records.
 
 To reset the demo, remove the volume (`docker compose down -v`) and start again. Outside Docker, `python3 -m hoshyar.demo --database hoshyar.sqlite3` seeds a local file and prints the same credentials. The data is entirely fictional; do not seed it into a database that holds real office records.
+
+## Dashboard and analytics
+
+The interface is organised into seven tabs, each showing data from the office's own records:
+
+| Tab | What it shows |
+|---|---|
+| نمای کلی | KPI cards with a sparkline, daily inbound/reply chart, channel share donut, conversion funnel and response-speed distribution, plus the at-risk and cold lists |
+| پیگیری‌ها | The follow-up playbook (owner, deadline, overdue flag), the reply queue and tomorrow's viewings |
+| مکالمات | Lead list and the full conversation with matching, drafts, intake review, shortlists, viewings and the closing checklist |
+| فایل‌ها | File form, Persian search, file table, review queue, pre-market sharing, offers and channel keys |
+| بازار | Price trend chart, price-per-metre bar chart by neighbourhood, suspicious prices, stale files, saved searches and the budget/commission/rent-conversion calculators |
+| مشاوران | Response-time bar chart per advisor and the performance table |
+| گزارش | Pilot measurement and channel health chart |
+
+All charts are drawn by [`frontend/charts.js`](frontend/charts.js) as plain SVG — no chart library, no external requests. The overview, funnel and channel charts read `GET /v1/tenants/{id}/analytics?days=7|30|90`, which aggregates leads, messages, files, viewings, offers and deals; a metric with nothing to measure returns `null` and is shown as «داده‌ای نیست» rather than zero. Suspicious-price detection compares price per square metre when an area is recorded, so a small flat is not mistaken for bait.
 
 ## Architecture
 
