@@ -69,6 +69,17 @@ The image is `python:3.12-slim` with no third-party packages, runs as UID 10001,
 
 CI builds the image on every push, starts it, and checks the health endpoint, the frontend, office creation, the persisted database file and the unprivileged user id.
 
+### Demo data
+
+Set `HOSHYAR_DEMO_DATA=1` on an empty database to load a fictional office (`املاک آفتاب`) with eight files, six leads, saved searches, a confirmed viewing, a private client shortlist, a pre-market file and one accepted offer whose checklist is open. Seeding never runs on a database that already holds an office, so a restart does not duplicate or overwrite anything.
+
+```sh
+HOSHYAR_DEMO_DATA=1 docker compose up -d --build
+docker compose logs hoshyar | head -5   # office id, manager key, member password
+```
+
+To reset the demo, remove the volume (`docker compose down -v`) and start again. Outside Docker, `python3 -m hoshyar.demo --database hoshyar.sqlite3` seeds a local file and prints the same credentials. The data is entirely fictional; do not seed it into a database that holds real office records.
+
 ## Architecture
 
 [`ARCHITECTURE.md`](ARCHITECTURE.md) documents the data flow, layer boundaries, consistency model and threat model.

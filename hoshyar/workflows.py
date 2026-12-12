@@ -28,8 +28,10 @@ class BrokerageWorkflows:
         managers = sorted((agent for agent in self.agents.values()
                            if agent.tenant_id == tenant_id and agent.role == "manager"), key=lambda agent: agent.id)
         rows = []
+        closed = {deal["lead_id"] for deal in self.deals.values()
+                  if deal["tenant_id"] == tenant_id and deal["status"] == "open"}
         for lead in self._tenant_leads(tenant_id):
-            if lead.state in {"cold", "converted"} or (agent_id and lead.assigned_agent_id != agent_id):
+            if lead.state in {"cold", "converted"} or lead.id in closed or (agent_id and lead.assigned_agent_id != agent_id):
                 continue
             latest = max(enumerate(lead.messages), key=lambda pair: (pair[1].sent_at, pair[0]), default=None)
             if latest is None:

@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from .api import HoshyarApi
+from .demo import seed_demo
 from .store import SqliteStore
 from .telemetry import configure, get_logger, request_id
 
@@ -108,6 +109,13 @@ def main() -> None:
     database_path = os.environ.get("HOSHYAR_DATABASE_PATH", "hoshyar.sqlite3")
     host = os.environ.get("HOSHYAR_HOST", "127.0.0.1")
     port = int(os.environ.get("HOSHYAR_PORT", "8000"))
+    if os.environ.get("HOSHYAR_DEMO_DATA", "").lower() in {"1", "true", "yes"}:
+        demo = seed_demo(SqliteStore(database_path))
+        if demo is not None:
+            # Demo mode is explicit; these credentials are meant to be read from the log.
+            log.info("demo office seeded", extra={key: demo[key] for key in ("office", "tenant", "api_key", "password")})
+            print(f"Demo office ready\n  office id: {demo['tenant']}\n  manager key: {demo['api_key']}\n"
+                  f"  member password: {demo['password']}", flush=True)
     server = create_server(database_path, bootstrap_key, host=host, port=port)
     log.info("server started", extra={"host": host, "port": server.server_port, "database": str(database_path)})
 

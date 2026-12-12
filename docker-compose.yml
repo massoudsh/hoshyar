@@ -10,6 +10,8 @@ services:
       # Required. Put it in .env (gitignored) or the host environment, never in this file.
       HOSHYAR_BOOTSTRAP_KEY: ${HOSHYAR_BOOTSTRAP_KEY:?set HOSHYAR_BOOTSTRAP_KEY before starting}
       HOSHYAR_LOG_LEVEL: ${HOSHYAR_LOG_LEVEL:-info}
+      # Set to 1 on an empty database to load a fictional demo office (see README).
+      HOSHYAR_DEMO_DATA: ${HOSHYAR_DEMO_DATA:-0}
     volumes:
       - hoshyar-data:/data
     healthcheck:
