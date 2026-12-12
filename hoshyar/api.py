@@ -15,11 +15,13 @@ from .store import SqliteStore
 
 
 class HoshyarApi:
-    def __init__(self, store: SqliteStore, bootstrap_key: str) -> None:
+    def __init__(self, store: SqliteStore, bootstrap_key: str, demo_open: bool = False) -> None:
         if not bootstrap_key:
             raise ValueError("bootstrap_key is required")
         self.store = store
         self.bootstrap_key = bootstrap_key
+        # Only the generated demo office can be opened without signing in; real offices always can.
+        self.demo_open = demo_open
 
     def handle(self, method: str, path: str, headers: dict[str, str], body: bytes = b"") -> tuple[int, dict[str, Any]]:
         with self.store.transaction():
@@ -55,6 +57,20 @@ class HoshyarApi:
                 if token:
                     self.store.delete_session(self._hash(token))
                 return 200, {"status": "signed out"}
+
+            if method == "GET" and path == "/v1/demo-session":
+                if not self.demo_open:
+                    return 404, {"error": "not found"}
+                tenant_id = self.store.demo_tenant()
+                service = self.store.load() if tenant_id else None
+                manager = next((agent for agent in service.agents.values()
+                                if agent.tenant_id == tenant_id and agent.role == "manager"), None) if service else None
+                if manager is None:
+                    return 404, {"error": "demo office not available"}
+                token = secrets.token_urlsafe(32)
+                self.store.save_session(self._hash(token), tenant_id, manager.id)
+                return 200, {"tenant": tenant_id, "token": token,
+                             "office": service.tenants[tenant_id].name, "demo": True}
 
             if path == "/v1/client-shortlist" and method in {"GET", "POST"}:
                 token = headers.get("x-shortlist-token", "")

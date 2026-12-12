@@ -78,6 +78,8 @@ HOSHYAR_DEMO_DATA=1 docker compose up -d --build
 docker compose logs hoshyar | head -5   # office id, manager key, member password
 ```
 
+In demo mode the page opens the demo office directly — there is no sign-in step, and the credentials above are only needed for API calls. The open access is limited to the office the seeder created, recorded in the database; a database holding any other office returns 404 from `/v1/demo-session`, and turning `HOSHYAR_DEMO_DATA` off restores normal sign-in. Do not enable demo mode on a database with real office records.
+
 To reset the demo, remove the volume (`docker compose down -v`) and start again. Outside Docker, `python3 -m hoshyar.demo --database hoshyar.sqlite3` seeds a local file and prints the same credentials. The data is entirely fictional; do not seed it into a database that holds real office records.
 
 ## Architecture

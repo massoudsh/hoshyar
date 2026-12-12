@@ -121,6 +121,7 @@ def seed_demo(store: SqliteStore, now: datetime | None = None) -> dict | None:
     api_key = secrets.token_urlsafe(32)
     store.save(service)
     store.save_api_key(sha256(api_key.encode()).hexdigest(), tid)
+    store.mark_demo_tenant(tid)
     return {
         "tenant": tid,
         "office": DEMO_OFFICE,

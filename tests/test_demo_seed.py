@@ -68,3 +68,35 @@ class DemoSeedTests(unittest.TestCase):
         other.save(service)
         self.assertIsNone(seed_demo(other))
         self.assertEqual([tenant.name for tenant in other.load().tenants.values()], ["دفتر واقعی"])
+
+
+class DemoOpenAccessTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(temp.cleanup)
+        self.store = SqliteStore(Path(temp.name) / "demo.db")
+
+    def test_open_session_only_reaches_the_seeded_demo_office(self):
+        seed_demo(self.store)
+        api = HoshyarApi(self.store, "test-bootstrap", demo_open=True)
+        status, session = api.handle("GET", "/v1/demo-session", {}, b"")
+        self.assertEqual(status, 200)
+        self.assertTrue(session["demo"])
+        headers = {"x-session-token": session["token"]}
+        status, workspace = api.handle("GET", f"/v1/tenants/{session['tenant']}/workspace", headers, b"")
+        self.assertEqual(status, 200)
+        self.assertEqual(workspace["viewer"]["role"], "manager")
+        self.assertEqual(len(workspace["listings"]), 8)
+
+    def test_open_session_is_off_unless_demo_mode_is_enabled(self):
+        seed_demo(self.store)
+        api = HoshyarApi(self.store, "test-bootstrap")
+        self.assertEqual(api.handle("GET", "/v1/demo-session", {}, b"")[0], 404)
+
+    def test_open_session_refuses_a_database_without_the_demo_marker(self):
+        service = self.store.load()
+        service.create_tenant("دفتر واقعی")
+        service.add_agent(service.tenants and next(iter(service.tenants)), "مدیر", "manager")
+        self.store.save(service)
+        api = HoshyarApi(self.store, "test-bootstrap", demo_open=True)
+        self.assertEqual(api.handle("GET", "/v1/demo-session", {}, b"")[0], 404)

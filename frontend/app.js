@@ -9,7 +9,7 @@ const views = {
   reports: 'گزارش پایلوت',
 };
 
-const state = { tenant: '', key: '', token: '', data: null };
+const state = { tenant: '', key: '', token: '', data: null, demo: false, demoAvailable: false };
 
 const $ = (selector) => document.querySelector(selector);
 const statusBox = $('#status');
@@ -88,13 +88,17 @@ async function loadWorkspace() {
   $('#disconnect').hidden = false;
   const viewer = data.viewer;
   const isManager = !viewer || viewer.role === 'manager';
-  $('#viewer-badge').textContent = isManager
-    ? 'نمای مدیر: همه مشتریان و فایل‌های دفتر'
-    : `نمای مشاور: ${viewer.name} — فقط مشتریان خودتان`;
+  $('#viewer-badge').textContent = state.demo
+    ? 'دفتر نمایشی: داده‌های نمونه؛ برای دفتر واقعی از دکمهٔ قطع اتصال خارج شوید.'
+    : isManager
+      ? 'نمای مدیر: همه مشتریان و فایل‌های دفتر'
+      : `نمای مشاور: ${viewer.name} — فقط مشتریان خودتان`;
   document.querySelectorAll('.nav-item[data-view="team"]').forEach((item) => { item.hidden = !isManager; });
   document.querySelectorAll('#listing-form, #agent-form-wrap, #channel-panel, #pre-market-panel, #search-listings-panel').forEach((node) => { node.hidden = !isManager; });
   if (!isManager && !views[currentView()]) showView('followups');
-  setStatus('دفتر متصل است. اطلاعات این صفحه از سرور خوانده شده است.');
+  setStatus(state.demo
+    ? 'دفتر نمایشی باز شد؛ همهٔ داده‌ها نمونه و ساختگی است.'
+    : 'دفتر متصل است. اطلاعات این صفحه از سرور خوانده شده است.');
   render();
 }
 
@@ -995,6 +999,8 @@ $('#disconnect').addEventListener('click', async () => {
   state.key = '';
   state.token = '';
   state.data = null;
+  state.demo = false;
+  $('#demo-enter').hidden = !state.demoAvailable;
   fillOfficeId(tenant);
   $('#workspace').hidden = true;
   $('#lead-detail').hidden = true;
@@ -1612,3 +1618,30 @@ function renderLeadWorkflows(lead, detail) {
     detail.append(box);
   }
 }
+
+async function openDemo() {
+  try {
+    const response = await fetch('/v1/demo-session', { cache: 'no-store' });
+    if (!response.ok) return false;
+    const demo = await response.json();
+    state.tenant = demo.tenant;
+    state.token = demo.token;
+    state.key = '';
+    state.demo = true;
+    state.demoAvailable = true;
+    fillOfficeId(demo.tenant);
+    $('#demo-enter').hidden = true;
+    await loadWorkspace();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+$('#demo-enter').addEventListener('click', async () => {
+  setStatus('در حال باز کردن دفتر نمایشی…');
+  if (!(await openDemo())) setStatus('دفتر نمایشی روی این سرور فعال نیست.', true);
+});
+
+// The demo office opens on its own; a real office still shows the sign-in panel.
+openDemo();
